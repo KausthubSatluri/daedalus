@@ -282,7 +282,7 @@ final class AppModel: ObservableObject {
 
     // MARK: Asleep: waiting for the name
 
-    /// Closed, but a small listener waits for "Daedalus". The spare Claude process and the voice are unloaded; Parakeet stays, ready for your first words.
+    /// Closed, but a small listener waits for "Daedalus". The large speech model, the spare Claude process and the voice are unloaded.
     @Published var asleep = false
 
     func sleepUntilCalled() {
@@ -290,8 +290,7 @@ final class AppModel: ObservableObject {
         guard settings.wakeByName, !voiceMode, !overlayVisible, voiceSetup == nil,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         unloadVoice?.cancel(); unloadTTS?.cancel()
-        speaker.unload()
-        loadParakeet()   // stays loaded while asleep: your first words after the name shouldn't be left to the small model
+        parakeet = nil; speaker.unload()   // Parakeet takes 1.5 GB; it's loaded again the moment the name is heard
         CLIModel.Pool.shared.drain()
         do {
             let use = expectedWhisper
@@ -300,7 +299,7 @@ final class AppModel: ObservableObject {
                 whisper = try Whisper(model: Whisper.modelURL(use.id)); whisperID = use.id
             }
             let l = listener ?? Listener(whisper: whisper!)
-            l.parakeet = parakeet; l.parakeetLoad = loadingParakeet; l.live = nil; l.silence = 0.5
+            l.parakeet = parakeet; l.parakeetLoad = loadingParakeet; l.parakeetComing = SpeechEngine.current == .parakeet && Parakeet.installed; l.live = nil; l.silence = 0.5
             loadVoicePrint()
             l.profile = VoicePrint.loadProfile()
             l.voice = settings.onlyMyVoice ? voicePrint : nil
@@ -318,6 +317,7 @@ final class AppModel: ObservableObject {
 
     private func wake(_ rest: String) {
         guard asleep else { return }
+        loadParakeet()   // first of all: your words wait for it
         log("woken by name" + (rest.isEmpty ? "" : ", with a request"))
         NSSound(named: "Tink")?.play()
         OverlayController.shared.show(listen: false)
@@ -345,7 +345,7 @@ final class AppModel: ObservableObject {
     private var macSoundRetry = Date.distantPast
 
     private var loadingParakeet: ParakeetLoad?
-    /// Loads the model that hears your requests, in the background, and keeps it: Whisper is only for the name, and a backup.
+    /// Loads the model that hears your requests, in the background. Words finished before it's ready wait for it: Whisper is only for the name, and a backup.
     private func loadParakeet() {
         guard SpeechEngine.current == .parakeet, Parakeet.installed, parakeet == nil, loadingParakeet == nil else { return }
         let load = ParakeetLoad()
@@ -358,7 +358,7 @@ final class AppModel: ObservableObject {
                 self.loadingParakeet = nil; self.listener?.parakeetLoad = nil
                 switch loaded {
                 case .success(let p):
-                    guard SpeechEngine.current == .parakeet else { return }
+                    guard SpeechEngine.current == .parakeet, !self.asleep else { return }
                     self.parakeet = p; self.listener?.parakeet = p
                     self.log(String(format: "voice: Parakeet loaded in %.2f s", Date().timeIntervalSince(t0)))
                 case .failure(let e): self.log("voice: Parakeet unavailable: \(e.localizedDescription)")
@@ -487,9 +487,9 @@ final class AppModel: ObservableObject {
     func stopListening() {
         listener?.stop()
         withAnimation(Motion.quick) { voiceMode = false; speakingLevel = 0; userSpeaking = false; if !working { status = "Ready" } }
-        // Free Whisper after 2 idle minutes. Parakeet stays.
+        // Free the speech models after 2 idle minutes.
         unloadVoice?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.listener = nil; self?.whisper = nil; self?.whisperID = nil }
+        let w = DispatchWorkItem { [weak self] in self?.listener = nil; self?.whisper = nil; self?.whisperID = nil; self?.parakeet = nil }
         unloadVoice = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: w)
     }

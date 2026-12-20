@@ -247,6 +247,13 @@ public final class Listener: @unchecked Sendable {
     public var parakeetLoad: ParakeetLoad?
     /// For finished words; live drafts don't wait.
     private var best: Parakeet? { parakeet ?? parakeetLoad?.wait() }
+    /// Asleep: Parakeet will be loaded on waking, so a request said with the name is left to it.
+    public var parakeetComing = false
+    /// What Parakeet hears after the name, nil if it can't be had or didn't catch the name.
+    private func best(in audio: [Float]) -> String? {
+        guard let said = best.flatMap({ WakeWord.called($0.transcribe(audio)) }), !said.isEmpty else { return nil }
+        return said
+    }
 
     /// Only your voice: with a voice check and your enrolled voice set, audio that isn't you (a video, music,
     /// other people) is dropped before it's transcribed.
@@ -345,7 +352,15 @@ public final class Listener: @unchecked Sendable {
         if let enroll = onEnroll { reset(); onSpeaking?(false); live?.cancel(); if audio.count > 16000 { enroll(audio) }; return }
         if let wake = onWake {
             reset(); onSpeaking?(false)
-            if audio.count > 16000 * 4 / 10, let rest = calledIn(audio, whole: true) { wake(rest) }
+            guard audio.count > 16000 * 4 / 10, let rest = calledIn(audio, whole: true) else { return }
+            guard !rest.isEmpty, parakeetComing, let request = onRequest else { wake(rest); return }
+            // The name and the request in one quick breath: waking starts Parakeet loading, and it hears the request again.
+            wake("")
+            partialQueue.async {
+                for _ in 0..<50 where self.queue.sync(execute: { self.parakeet == nil && self.parakeetLoad == nil }) { Thread.sleep(forTimeInterval: 0.02) }
+                let better = self.queue.sync { self.best(in: audio) }
+                request(better ?? rest)
+            }
             return
         }
         if justWoken {   // it woke while you were still talking: the rest of that breath is your request, if any

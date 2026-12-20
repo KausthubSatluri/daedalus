@@ -100,5 +100,5 @@ text, with apps the words sound like. Turns end later after a trailing word or a
 noticeable; the number of trips does (about 2.5 s each). Three 2 s settles came from treating an address that wasn't read before the action as
 a new page (`Settle.arrived`); shortcuts in a browser now settle in 0.4-0.7 s.
 
-One speech model for requests: Parakeet now also stays loaded while asleep, which takes about 1.5 GB more (footprint 406 MB -> 1.8-2.0 GB, steady).
-Either way, words finished while it is still loading (0.8 s) wait for it (`ParakeetLoad`); Whisper only hears the name, or steps in if it can't load.
+One speech model for requests: Parakeet loads when the name is heard (0.8 s), and words finished before then wait for it (`ParakeetLoad`);
+Whisper only hears the name, or steps in if it can't load. Keeping it loaded while asleep took about 1.5 GB more (footprint 406 MB -> 1.8-2.0 GB).

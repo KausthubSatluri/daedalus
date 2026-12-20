@@ -69,7 +69,7 @@ The app was renamed, but these keep the old name on purpose:
 
 ## How it works
 1. `Voice.swift` listens. `Echo.swift` subtracts the Mac's own sound, `VoicePrint.swift` checks it's the user,
-   `Parakeet.swift` transcribes every request and stays loaded, also while asleep (Whisper hears the name, and is the backup).
+   `Parakeet.swift` transcribes every request. It's loaded when the name is heard, and words wait for it (Whisper hears the name, and is the backup).
 2. Asleep, `WakeWord.swift` waits for "Daedalus". "Dismissed" puts it back to sleep.
 3. `QuickCommand.swift` and `SystemCommand.swift` recognise simple requests; `SystemControls.swift` carries them out instantly,
    without the model.

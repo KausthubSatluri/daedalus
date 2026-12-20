@@ -412,6 +412,34 @@ func sceneTest() throws {
     }
     Thread.sleep(forTimeInterval: 0.5)
 }
+// `altitude-tests wake <whisper model> <wav>...`: "Daedalus, do something" said while asleep, with Parakeet loading only once it wakes, as in
+// the app. "steady" wakes at the name, "burst" only after the whole sentence. Prints which words came out, and when.
+if CommandLine.arguments.dropFirst().first == "wake", CommandLine.arguments.count >= 4 {
+    let w = try Whisper(model: URL(fileURLWithPath: CommandLine.arguments[2]))
+    for f in CommandLine.arguments.dropFirst(3) { for burst in [false, true] {
+        let l = Listener(whisper: w), t0 = Date(), done = DispatchSemaphore(value: 0), name = (f as NSString).lastPathComponent + (burst ? " burst " : " steady")
+        l.silence = 0.5; l.parakeetComing = true
+        l.onWake = { r in
+            print(String(format: "%@ woke at %.2fs%@", name, Date().timeIntervalSince(t0), r.isEmpty ? "" : " with small-model words: \(r)"))
+            DispatchQueue.main.async { l.onWake = nil; let load = ParakeetLoad(); l.parakeetLoad = load; DispatchQueue.global().async { load.finish(try? Parakeet()) } }
+        }
+        l.onRequest = { r in print(String(format: "%@ request at %.2fs: %@", name, Date().timeIntervalSince(t0), r)); done.signal() }
+        l.onText = { r in print("\(name) later words: \(r)"); done.signal() }
+        let x = [Float](repeating: 0, count: 8000) + (try readWAV(f)) + [Float](repeating: 0, count: 24000), step = burst ? x.count - 24000 : 1600
+        DispatchQueue.global().async {
+            for i in stride(from: 0, to: x.count, by: step) {
+                for c in stride(from: i, to: min(x.count, i + step), by: i == 0 && burst ? step : 1600) {
+                    l.feed(Array(x[c..<min(x.count, c + (i == 0 && burst ? step : 1600))])); if !burst { Thread.sleep(forTimeInterval: 0.1) }
+                }
+            }
+        }
+        let end = Date() + 12
+        while done.wait(timeout: .now()) == .timedOut, Date() < end { RunLoop.main.run(until: Date() + 0.02) }
+        if Date() >= end { print("\(name) nothing came") }
+    } }
+    exit(0)   // `w` is freed by Whisper's own exit handler
+}
+
 // `altitude-tests name <wav>...`: how Whisper writes each clip, plain and expecting the wake word.
 if CommandLine.arguments.dropFirst().first == "name" {
     let w = try Whisper(model: URL(fileURLWithPath: ProcessInfo.processInfo.environment["ALTITUDE_WHISPER"]!))
