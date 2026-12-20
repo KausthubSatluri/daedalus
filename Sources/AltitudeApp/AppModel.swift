@@ -133,6 +133,19 @@ final class AppModel: ObservableObject {
         listener?.voice = settings.onlyMyVoice ? voicePrint : nil
     }
 
+    /// The voice recorder is open: no listening, or the sentences read there would be carried out.
+    var recordingVoiceSet = false {
+        didSet {
+            guard recordingVoiceSet != oldValue else { return }
+            if recordingVoiceSet {
+                if OverlayController.shared.isVisible { OverlayController.shared.hide() }
+                if voiceMode { stopListening() }
+                listener?.stop(); asleep = false
+                log("voice: recorder open, not listening")
+            } else { log("voice: recorder closed"); if ready { sleepUntilCalled() } }
+        }
+    }
+
     func forgetVoice() { VoicePrint.clearProfile(); hasVoiceProfile = false; listener?.profile = nil }
 
     func rebuildAgent() {
@@ -287,7 +300,7 @@ final class AppModel: ObservableObject {
 
     func sleepUntilCalled() {
         cursor = nil; cursorPress = false
-        guard settings.wakeByName, !voiceMode, !overlayVisible, voiceSetup == nil,
+        guard settings.wakeByName, !voiceMode, !overlayVisible, voiceSetup == nil, !recordingVoiceSet,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         unloadVoice?.cancel(); unloadTTS?.cancel()
         parakeet = nil; speaker.unload()   // Parakeet takes 1.5 GB; it's loaded again the moment the name is heard
@@ -371,6 +384,7 @@ final class AppModel: ObservableObject {
 
     /// `recording`: feed this audio file through the same path as the microphone (Macs without a mic, tests, demos).
     func startListening(recording: URL? = nil) {
+        guard !recordingVoiceSet else { return }
         unloadVoice?.cancel()
         CLIModel.warm(settings.active)
         log("voice: starting (mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue))")

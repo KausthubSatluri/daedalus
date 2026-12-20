@@ -218,6 +218,7 @@ struct VoiceSettings: View {
                         Button(model.hasVoiceProfile ? "Set up my voice again" : "Set up my voice") { model.startVoiceSetup() }
                         if model.hasVoiceProfile { Button("Forget my voice") { model.forgetVoice() } }
                     }
+                    Button("Record sentences to test how well I'm heard…") { VoiceSetWindow.shared.open() }
                     if model.settings.onlyMyVoice {
                         Slider(value: $model.settings.voiceMatch, in: 0.25...0.65) { Text("Strictness") }
                     }

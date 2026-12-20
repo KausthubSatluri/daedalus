@@ -51,6 +51,11 @@ scripts/try-task.sh 90 "Open Calculator and work out 12 times 9"   # a real task
   `Sources/AltitudeApp/AltitudeApp.swift`. Audio test modes (`echo`, `scene`, `name`, `voices`, `hear`, `quit`) are at the top of
   `Sources/altitude-tests/main.swift`.
 
+### The user's voice
+Settings > Voice > "Record sentences…" (or `--voice-set`) keeps the user reading 30 known sentences, in quiet, over music and over talking, in
+`~/Library/Application Support/Altitude/voice-set`. `altitude-tests voice-set` counts the words misheard in each. Measure with it before and after any
+change to hearing. These are recordings of a real person: never copy them into the repo, upload them or share them without asking.
+
 ### Debugging
 Start with the log: `~/Library/Logs/Altitude.log`. Each line begins with a Unix time (`date -r <seconds>`). Useful lines:
 - `heard(...)` what it understood; `voice: match` how much it sounded like the user

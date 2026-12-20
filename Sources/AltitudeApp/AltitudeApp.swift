@@ -84,6 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if CommandLine.arguments.contains("--overlay") { OverlayController.shared.show(listen: CommandLine.arguments.contains("--listen")) }
             let args0 = CommandLine.arguments
             if args0.contains("--demo") { OverlayController.shared.show(); AppModel.shared.demo() }
+            // `--voice-set`: the voice recorder (Settings > Voice). `--voice-set-test <folder> <wav>`: goes through it by itself with that file
+            // instead of the microphone, redoes one, and quits.
+            if args0.contains("--voice-set") { VoiceSetWindow.shared.open() }
+            if let i = args0.firstIndex(of: "--voice-set-test"), i + 2 < args0.count { Self.testVoiceSet(URL(fileURLWithPath: args0[i + 1]), args0[i + 2]); return }
             // `--settings <tab>`: open Settings on that tab; `--download <model file | kokoro>`: same as its Download button.
             if let i = args0.firstIndex(of: "--settings"), i + 1 < args0.count {
                 UserDefaults.standard.set(args0[i + 1], forKey: "settingsTab")
@@ -284,11 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if delay > 0 { AppModel.shared.status = "Listening" }
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { AppModel.shared.send(args[i + 1]) }
             }
-            if args.contains(where: { ["--run", "--overlay", "--demo", "--hear", "--settings"].contains($0) }) {   // scripted: overlay only, no main window
+            if args.contains(where: { ["--run", "--overlay", "--demo", "--hear", "--settings", "--voice-set"].contains($0) }) {   // scripted: overlay only, no main window
                 DispatchQueue.main.async { NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("home") == true }.forEach { $0.orderOut(nil) } }
             }
             // A plain launch always shows the window, even if it was closed when Daedalus last quit.
-            if !args.contains(where: { ["--run", "--overlay", "--demo", "--hear", "--settings"].contains($0) }) { AppModel.shared.showHome() }
+            if !args.contains(where: { ["--run", "--overlay", "--demo", "--hear", "--settings", "--voice-set"].contains($0) }) { AppModel.shared.showHome() }
         }
         if let start {   // startup benchmark hook: time from exec to a ready UI
             DispatchQueue.main.async {
@@ -332,6 +336,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? p.run()
         }
         return .terminateNow
+    }
+
+    @MainActor static func testVoiceSet(_ folder: URL, _ wav: String) {
+        VoiceSetWindow.shared.open(VoiceSet(folder: folder), microphone: false)
+        guard let m = VoiceSetWindow.shared.model, let f = try? AVAudioFile(forReading: URL(fileURLWithPath: wav)),
+              let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)), (try? f.read(into: b)) != nil else { exit(1) }
+        let times = max(1, Int(48000 / f.processingFormat.sampleRate))   // the recorder expects 48 kHz until a microphone says otherwise
+        let x = UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)).flatMap { [Float](repeating: $0, count: times) }
+        Task { @MainActor in
+            func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+            @MainActor func take() async { m.toggle(); await wait(0.1); m.recorder.add(x); await wait(0.2); if m.recording { m.toggle() }; await wait(0.6) }
+            await wait(1.5); m.toggle()                    // "Ready"
+            await take(); await wait(0.5); await take()    // the silent one, then the first sentence
+            m.back(); await take()                         // redo it
+            m.toggle(); await wait(2)                      // left recording, for a picture
+            exit(m.index == 2 && VoiceSet(folder: folder).next == 2 ? 0 : 1)
+        }
     }
 
     /// Bundle id of a process, or its executable name for plain tools.

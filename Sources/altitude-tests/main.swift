@@ -454,6 +454,29 @@ if CommandLine.arguments.dropFirst().first == "turns", CommandLine.arguments.cou
     exit(0)
 }
 
+// `altitude-tests voice-set [folder]`: what Parakeet makes of the recordings from Settings > Voice, by setting: words wrong, and how well the
+// voice check knows the voice. Prints what was misheard.
+if CommandLine.arguments.dropFirst().first == "voice-set" {
+    let set = CommandLine.arguments.count >= 3 ? VoiceSet(folder: URL(fileURLWithPath: CommandLine.arguments[2])) : VoiceSet()
+    guard set.recorded > 0 else { print("nothing recorded yet: Settings > Voice > Record sentences"); exit(1) }
+    let p = try Parakeet(), vp = try? VoicePrint(), mine = VoicePrint.loadProfile()
+    for s in VoiceSet.Setting.allCases {
+        var wrong = 0, of = 0, clean = 0, n = 0, sims: [Float] = [], room: Float?
+        for i in VoiceSet.items where i.setting == s && set.has(i) {
+            let x = try readWAV(set.url(i).path)
+            guard let want = i.sentence else { room = sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(max(1, x.count))); continue }
+            let heard = p.transcribe(x), e = VoiceSet.errors(heard, for: want)
+            wrong += e.wrong; of += e.of; n += 1; if e.wrong == 0 { clean += 1 } else { print("  \(i.id)  said: \(want)  heard: \(heard)") }
+            if let vp, let mine, let v = vp.embed(VoicePrint.voiced(x)) { sims.append(VoicePrint.similarity(v, mine)) }
+        }
+        guard n > 0 else { continue }
+        sims.sort()
+        print("\(s.title): \(clean) of \(n) sentences right, \(wrong) of \(of) words wrong" + (sims.isEmpty ? "" : String(format: ", voice match %.2f (lowest %.2f)", sims[sims.count / 2], sims[0]))
+              + (room.map { String(format: ", room noise %.0f dB", 20 * log10(max($0, 1e-6))) } ?? ""))
+    }
+    exit(0)
+}
+
 // `altitude-tests wake <whisper model> <wav>...`: "Daedalus, do something" said while asleep, with Parakeet loading only once it wakes, as in
 // the app. "steady" wakes at the name, "burst" only after the whole sentence. Prints which words came out, and when.
 if CommandLine.arguments.dropFirst().first == "wake", CommandLine.arguments.count >= 4 {
@@ -818,6 +841,27 @@ do {
     check(c.now == .thinking && c.looks == 2 && c.lookedAt == t + 3.9, "phases: what it's on now")
     c.finish(at: t + 6); c.finish(at: t + 9)
     check(c.now == nil && c.summary == "Thinking 4.5s · Settling 1.0s · 2 looks", "phases: the totals (\(c.summary ?? ""))")
+}
+
+// The voice recorder's files.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("daedalus-voice-\(UUID().uuidString)"), set = VoiceSet(folder: dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    check(VoiceSet.items.count == 33 && Set(VoiceSet.items.map(\.file)).count == 33 && set.next == 0 && set.recorded == 0, "voice set: 30 sentences and 3 silences")
+    let tone = (0..<48000).map { Float(sin(Double($0) * 0.05)) * 0.3 }
+    try set.save(tone, rate: 48000, as: VoiceSet.items[0]); try set.save(tone, rate: 44100, as: VoiceSet.items[2])
+    check(set.next == 1 && set.recorded == 2, "voice set: carries on at the first one missing")
+    try set.save(Array(tone.prefix(24000)), rate: 48000, as: VoiceSet.items[0])
+    let back = try readWAV(set.url(VoiceSet.items[0]).path)
+    check(abs(back.count - 8000) < 20 && abs((back.max() ?? 0) - 0.3) < 0.02 && set.recorded == 2, "voice set: a redo replaces the take (\(back.count))")
+    check((try? set.save([], rate: 48000, as: VoiceSet.items[0])) == nil && set.has(VoiceSet.items[0]), "voice set: an empty take doesn't replace a good one")
+    check((try? FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()) == ["quiet-00.wav", "quiet-02.wav"], "voice set: nothing else left behind")
+    let r = TakeRecorder()
+    r.add([Float](repeating: 0.1, count: 48000)); r.begin(); r.add([Float](repeating: 0.2, count: 48000))
+    let (take, rate) = r.end()
+    check(take.count == 72000 && rate == 48000 && take.first == 0.1 && r.end().0.isEmpty, "voice set: a take has the half second before it")
+    check(VoiceSet.errors("open then", for: "Open Zen.") == (1, 2) && VoiceSet.errors("Close this tab", for: "Close this tab.") == (0, 3)
+          && VoiceSet.errors("", for: "Dismissed.") == (1, 1) && VoiceSet.errors("go to anti-gravity", for: "Go to Antigravity") == (0, 3), "voice set: counting wrong words")
 }
 
 // Other hearings of the same words, for the model. The mishearings are ones that really happened.
