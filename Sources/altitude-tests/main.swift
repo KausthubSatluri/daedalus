@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import CoreGraphics
 import ImageIO
 // Assert-based tests (Command Line Tools ship no XCTest). Run: swift run altitude-tests
@@ -473,6 +474,98 @@ if CommandLine.arguments.dropFirst().first == "voice-set" {
         sims.sort()
         print("\(s.title): \(clean) of \(n) sentences right, \(wrong) of \(of) words wrong" + (sims.isEmpty ? "" : String(format: ", voice match %.2f (lowest %.2f)", sims[sims.count / 2], sims[0]))
               + (room.map { String(format: ", room noise %.0f dB", 20 * log10(max($0, 1e-6))) } ?? ""))
+    }
+    exit(0)
+}
+
+// `altitude-tests voice-set-live <whisper model> <quiet|music|talking>`: the same recordings as the microphone would give them, with the room's
+// own noise before and after, through turn-taking and the voice check: what would be sent, and what is dropped.
+if CommandLine.arguments.dropFirst().first == "voice-set-live", CommandLine.arguments.count >= 4, let s = VoiceSet.Setting(rawValue: CommandLine.arguments[3]) {
+    let set = VoiceSet(), w = try Whisper(model: URL(fileURLWithPath: CommandLine.arguments[2])), p = try Parakeet(), vp = try VoicePrint(), mine = VoicePrint.loadProfile()
+    VoicePrint.threshold = Float(Settings.load().voiceMatch)
+    final class Out: @unchecked Sendable { let lock = NSLock(); var sent: [String] = [], dropped: [Float] = [] }
+    let room = try readWAV(set.url(VoiceSet.items.first { $0.setting == s }!).path)
+    var right = 0, wrong = 0, of = 0, drops = 0, extra = 0
+    let lock = NSLock(), items = VoiceSet.items.filter { $0.setting == s && $0.sentence != nil && set.has($0) }
+    for batch in stride(from: 0, to: items.count, by: 5) {
+        DispatchQueue.concurrentPerform(iterations: min(5, items.count - batch)) { k in
+            let i = items[batch + k], out = Out()
+            guard let x = try? readWAV(set.url(i).path), let want = i.sentence else { return }
+            let full = Array(room.prefix(16000)) + x + Array(room.suffix(48000)), l = Listener(whisper: w)
+            l.parakeet = p; l.voice = vp; l.profile = mine
+            l.onText = { t in out.lock.withLock { out.sent.append(t) } }; l.onIgnored = { v in out.lock.withLock { out.dropped.append(v) } }
+            let start = Date()
+            for j in stride(from: 0, to: full.count, by: 533) {
+                l.feed(Array(full[j..<min(full.count, j + 533)]))
+                let due = Double(j) / 16000 - Date().timeIntervalSince(start); if due > 0 { Thread.sleep(forTimeInterval: due) }
+            }
+            l.finish(); Thread.sleep(forTimeInterval: 0.8)
+            let (sent, dropped) = out.lock.withLock { (out.sent, out.dropped) }, e = VoiceSet.errors(sent.joined(separator: " "), for: want)
+            lock.withLock {
+                wrong += e.wrong; of += e.of; if e.wrong == 0, sent.count == 1 { right += 1 }; if sent.isEmpty { drops += 1 }; if sent.count > 1 { extra += 1 }
+                if e.wrong > 0 || sent.count != 1 { print("  \(i.id)  said: \(want)  sent: \(sent)" + (dropped.isEmpty ? "" : "  dropped: " + dropped.map { String(format: "%.2f", $0) }.joined(separator: " "))) }
+            }
+        }
+    }
+    print("\(s.title), as Daedalus hears it: \(right) of \(items.count) right, \(wrong) of \(of) words wrong, \(drops) ignored completely, \(extra) in several pieces")
+    exit(0)
+}
+
+// `altitude-tests voice-set-apple`: the recordings before and after macOS's own voice isolation (the AUSoundIsolation unit, run on the files).
+if CommandLine.arguments.dropFirst().first == "voice-set-apple" {
+    func isolate(_ url: URL, kind: Float) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url), engine = AVAudioEngine(), player = AVAudioPlayerNode()
+        let unit = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_AUSoundIsolation,
+                                                                                          componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
+        try engine.enableManualRenderingMode(.offline, format: file.processingFormat, maximumFrameCount: 4096)
+        engine.attach(player); engine.attach(unit)
+        engine.connect(player, to: unit, format: file.processingFormat); engine.connect(unit, to: engine.mainMixerNode, format: file.processingFormat)
+        AudioUnitSetParameter(unit.audioUnit, AudioUnitParameterID(kAUSoundIsolationParam_WetDryMixPercent), kAudioUnitScope_Global, 0, 100, 0)
+        AudioUnitSetParameter(unit.audioUnit, AudioUnitParameterID(kAUSoundIsolationParam_SoundToIsolate), kAudioUnitScope_Global, 0, kind, 0)
+        try engine.start(); player.scheduleFile(file, at: nil); player.play()
+        let b = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)!
+        var out: [Float] = []
+        let total = Int(file.length) + Int(file.processingFormat.sampleRate / 2)
+        while out.count < total {
+            guard try engine.renderOffline(4096, to: b) == .success, b.frameLength > 0 else { break }
+            out += UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))
+        }
+        engine.stop()
+        return Bench.resample(out, from: Int(file.processingFormat.sampleRate))
+    }
+    func db(_ x: [Float]) -> Float { 20 * log10(max(1e-6, sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(max(1, x.count))))) }
+    let set = VoiceSet(), p = try Parakeet(), vp = try? VoicePrint(), mine = VoicePrint.loadProfile()
+    for s in VoiceSet.Setting.allCases { for (name, kind) in [("as recorded", Float(-1)), ("Apple voice isolation", 1), ("Apple, high quality", 0)] {
+        var wrong = 0, of = 0, right = 0, n = 0, sims: [Float] = [], room: Float = 0, shown = ""
+        for i in VoiceSet.items where i.setting == s && set.has(i) {
+            let x = kind < 0 ? try readWAV(set.url(i).path) : try isolate(set.url(i), kind: kind)
+            guard let want = i.sentence else { room = db(x); continue }
+            let heard = p.transcribe(x), e = VoiceSet.errors(heard, for: want)
+            wrong += e.wrong; of += e.of; n += 1; if e.wrong == 0 { right += 1 } else if s == .talking, kind == 1 { shown += "\n      \(want)  ->  \(heard)" }
+            if let vp, let mine, let v = vp.embed(VoicePrint.voiced(x)) { sims.append(VoicePrint.similarity(v, mine)) }
+        }
+        sims.sort()
+        print(String(format: "%@, %@: %d of %d right, %d of %d words wrong, voice match %.2f, other sound alone %.0f dB", s.title, name, right, n, wrong, of, sims.isEmpty ? 0 : sims[sims.count / 2], room) + shown)
+    } }
+    exit(0)
+}
+
+// `altitude-tests voice-set-mix`: the quiet recordings with the recorded talking added at lower and lower levels: how much of the other voice has to go.
+if CommandLine.arguments.dropFirst().first == "voice-set-mix" {
+    let set = VoiceSet(), p = try Parakeet(), other = try readWAV(set.url(VoiceSet.items.first { $0.setting == .talking }!).path)
+    func level(_ x: [Float]) -> Float { let v = VoicePrint.voiced(x); return sqrt(v.reduce(0) { $0 + $1 * $1 } / Float(max(1, v.count))) }
+    let items = VoiceSet.items.filter { $0.setting == .quiet && $0.sentence != nil && set.has($0) }, clips = try items.map { try readWAV(set.url($0).path) }
+    let levels = clips.map(level).sorted(), talk = VoiceSet.items.filter { $0.setting == .talking && $0.sentence != nil }
+    print(String(format: "your voice %.0f dB (quiet set), the other voice %.0f dB", 20 * log10(levels[levels.count / 2]), 20 * log10(level(other))), "|", talk.count, "clips recorded over it")
+    for cut in [0.0, 6, 10, 15, 20, 30] {
+        let g = Float(pow(10, -cut / 20)); var wrong = 0, of = 0, right = 0
+        for (i, x) in zip(items, clips) {
+            let shift = i.number * 7000
+            var mixed = x; for j in mixed.indices { mixed[j] += g * other[(j + shift) % other.count] }
+            let e = VoiceSet.errors(p.transcribe(mixed), for: i.sentence!)
+            wrong += e.wrong; of += e.of; if e.wrong == 0 { right += 1 }
+        }
+        print(String(format: "other voice %2.0f dB quieter: %d of %d right, %d of %d words wrong", cut, right, items.count, wrong, of))
     }
     exit(0)
 }

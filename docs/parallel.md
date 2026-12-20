@@ -109,3 +109,17 @@ A turn ended after 0.8 s below a loudness threshold, and the threshold's noise f
 sentences, the second half softer in two of three): 12-13 lost words before, 0 after. Now the pause is measured from the last word Parakeet hears
 (`stillTalking`, `wordsOver`), the floor can't rise during a turn, and a final pass that hears nothing falls back on the draft. Measured alone, a
 request goes out 0.93 s after the last word (0.55 s before, when soft endings already counted as the pause).
+
+## Is it noise? (the user's own recordings, 10 sentences in each setting, 2026-12-20)
+| | Sentences right, through Daedalus's whole listening path | Words wrong | The other sound by itself |
+|---|---|---|---|
+| Quiet room | 10 of 10 | 0 of 76 | -66 dB |
+| Music | 9 of 10 | 1 of 76 | -54 dB |
+| Someone talking | 3 of 10 (2 ignored completely, 1 was the other person's words) | 20 of 76 | -45 dB |
+
+The user's voice was about -33 dB. The talking was also 9 dB louder than the music, so part of the gap is loudness.
+- macOS's own isolation (`AUSoundIsolation`, `voice-set-apple`) removes the room and music, not the other voice (-45 -> -46 dB): 0 to 3 of 10 right. It keeps
+  voices, any voice.
+- With the recorded talking mixed into the quiet set (`voice-set-mix`), words wrong: 76 as loud as it was, 38 at 6 dB less, 16 at 20 dB less, 3 at 30 dB less.
+  So a filter for one person's voice would have to take out 20-30 dB of the other one without hurting the user's.
+- The sentences were read aloud, so spontaneous speech in a quiet room may do worse than this.
