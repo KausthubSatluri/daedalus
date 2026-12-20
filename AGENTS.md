@@ -55,7 +55,8 @@ scripts/try-task.sh 90 "Open Calculator and work out 12 times 9"   # a real task
 Start with the log: `~/Library/Logs/Altitude.log`. Each line begins with a Unix time (`date -r <seconds>`). Useful lines:
 - `heard(...)` what it understood; `voice: match` how much it sounded like the user
 - `action(...)` what it did; `step("seen: ... | note: ...")` what the model saw and thought it did
-- `timing:` and `usage(...)` where the time went
+- `timing:` and `usage(...)` where the time went. `timing:` ends with the model and thinking level asked for (`model: ...`);
+  `usage` has the exact model that answered, when the service reports it (Antigravity and Codex don't)
 The model's `seen`, `note` and spoken answers can be wrong: check them against the actions and the screenshots it was shown
 (`~/Library/Caches/Altitude/shots`, the last 40). Crash reports: `~/Library/Logs/DiagnosticReports`.
 For macOS's side use `/usr/bin/log show` (in zsh, plain `log` is something else) with a window of a few seconds; hours take minutes.

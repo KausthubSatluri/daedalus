@@ -332,6 +332,11 @@ do {
     check(ChatClient.parseDelta(oa, kind: .openai, usage: &u) == "Hi", "openai delta")
     check(ChatClient.parseDelta(an, kind: .anthropic, usage: &u) == "Yo", "anthropic delta")
     check(ChatClient.parseDelta(ge, kind: .gemini, usage: &u) == "Hey" && u.input == 7, "gemini delta + usage")
+    var um = Usage()
+    _ = ChatClient.parseDelta(["message": ["model": "claude-opus-5-5"]], kind: .anthropic, usage: &um)
+    check(um.model == "claude-opus-5-5", "the exact model that answered is kept for the log")
+    check(ProviderConfig(id: "antigravity", name: "A", kind: .antigravity, baseURL: "", model: "gemini-helium-low").logName == "antigravity gemini-helium-low"
+        && ProviderConfig(id: "claude-code", name: "C", kind: .claudeCode, baseURL: "", model: "opus").logName == "claude-code opus (effort low)", "log name shows model and thinking level")
 }
 
 // Request building: Anthropic marks the system prefix cacheable; images only where enabled.

@@ -77,12 +77,14 @@ public enum CLIModel {
         return (system, prompt, convo.last(where: { $0.jpeg != nil })?.jpeg)
     }
 
+    static let claudeEffort = "low"
+
     public static func claudeArgs(system: String, model: String) -> [String] {
         // No tools, no MCP servers, no user/project settings or hooks, nothing saved: a bare model call.
         var a = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                  "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--system-prompt", system]
         if !model.isEmpty { a += ["--model", model] }
-        a += ["--effort", "low"]   // less thinking before each reply: ~0.5 s faster per step
+        a += ["--effort", claudeEffort]   // less thinking before each reply: ~0.5 s faster per step
         return a
     }
 

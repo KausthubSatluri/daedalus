@@ -394,7 +394,7 @@ public final class Agent: @unchecked Sendable {
         var parser = StreamingActionParser()
         var shownTitle = false
         let reply: String
-        emit(.step(String(format: "timing: elements %.2fs (%d), prepared %.2fs after shot", tElements, elements.count, Date().timeIntervalSince(tShot))))
+        emit(.step(String(format: "timing: elements %.2fs (%d), prepared %.2fs after shot", tElements, elements.count, Date().timeIntervalSince(tShot)) + " | model: \(scriptedModel == nil ? provider.logName : "scripted")"))
         if let scriptedModel { reply = try await scriptedModel(messages) } else {
             var client = ChatClient(provider)
             client.maxTokens = (settings.modelSpeed == .fastest ? 600 : 1024) * (badReplies > 0 ? 2 : 1)

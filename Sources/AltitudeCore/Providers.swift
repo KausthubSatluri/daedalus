@@ -11,6 +11,8 @@ public struct ChatMessage: Sendable {
 public struct Usage: Sendable {
     public var input = 0, output = 0, cached = 0
     public var firstTokenSeconds: Double?
+    /// The exact model the service says answered ("opus" → "claude-opus-5-5"); nil when it doesn't say.
+    public var model: String?
     public init() {}
 }
 
@@ -56,6 +58,7 @@ public struct ChatClient: Sendable {
     public static func parseDelta(_ o: [String: Any], kind: ProviderKind, usage: inout Usage) -> String {
         switch kind {
         case .openai:
+            if let m = o["model"] as? String { usage.model = m }
             if let u = o["usage"] as? [String: Any] {
                 usage.input = u["prompt_tokens"] as? Int ?? usage.input
                 usage.output = u["completion_tokens"] as? Int ?? usage.output
@@ -64,6 +67,7 @@ public struct ChatClient: Sendable {
             let d = ((o["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any])
             return d?["content"] as? String ?? ""
         case .anthropic:
+            if let name = (o["message"] as? [String: Any])?["model"] as? String { usage.model = name }
             if let m = (o["message"] as? [String: Any])?["usage"] as? [String: Any] {
                 usage.input = m["input_tokens"] as? Int ?? 0
                 usage.cached = m["cache_read_input_tokens"] as? Int ?? 0
@@ -72,6 +76,7 @@ public struct ChatClient: Sendable {
             guard o["type"] as? String == "content_block_delta" else { return "" }
             return (o["delta"] as? [String: Any])?["text"] as? String ?? ""
         case .gemini:
+            if let m = o["modelVersion"] as? String { usage.model = m }
             if let u = o["usageMetadata"] as? [String: Any] {
                 usage.input = u["promptTokenCount"] as? Int ?? usage.input
                 usage.output = u["candidatesTokenCount"] as? Int ?? usage.output

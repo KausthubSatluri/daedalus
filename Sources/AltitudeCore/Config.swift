@@ -49,6 +49,11 @@ public struct ProviderConfig: Codable, Hashable, Identifiable, Sendable {
         return nil
     }
 
+    /// What a step asked for, for the log: "antigravity gemini-helium-low", "claude-code opus (effort low)".
+    public var logName: String {
+        "\(id) \(model.isEmpty ? "default model" : model)" + (kind == .claudeCode ? " (effort \(CLIModel.claudeEffort))" : "")
+    }
+
     /// Gemini vision models are trained on 0–1000 normalized coordinates; speaking their native scale avoids pixel-offset misses.
     public var usesNormalizedCoords: Bool {
         kind == .gemini || (kind == .antigravity && !model.lowercased().contains("claude"))
