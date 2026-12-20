@@ -244,6 +244,9 @@ public final class Listener: @unchecked Sendable {
 
     /// Local SkyDive: Parakeet, when loaded, transcribes the turn (and the live drafts) instead of Whisper.
     public var parakeet: Parakeet?
+    public var parakeetLoad: ParakeetLoad?
+    /// For finished words; live drafts don't wait.
+    private var best: Parakeet? { parakeet ?? parakeetLoad?.wait() }
 
     /// Only your voice: with a voice check and your enrolled voice set, audio that isn't you (a video, music,
     /// other people) is dropped before it's transcribed.
@@ -348,8 +351,8 @@ public final class Listener: @unchecked Sendable {
         if justWoken {   // it woke while you were still talking: the rest of that breath is your request, if any
             let draft = lastDraft
             reset(); onSpeaking?(false)
-            // The better model if it's loaded by now and caught the name; the small one is only for the name.
-            if let rest = parakeet.flatMap({ WakeWord.called($0.transcribe(audio)) }) ?? WakeWord.called(whisper.transcribe(audio, prompt: WakeWord.hint)), !rest.isEmpty {
+            // The better model if it caught the name; the small one is only for the name.
+            if let rest = best.flatMap({ WakeWord.called($0.transcribe(audio)) }) ?? WakeWord.called(whisper.transcribe(audio, prompt: WakeWord.hint)), !rest.isEmpty {
                 onHearing?(WakeWord.called(draft) ?? draft); onRequest?(rest)
             }
             return
@@ -372,7 +375,7 @@ public final class Listener: @unchecked Sendable {
         reset()
         onSpeaking?(false)
         guard audio.count > 16000 * 3 / 10 else { return }
-        if text.isEmpty { text = parakeet?.transcribe(audio) ?? whisper.transcribe(audio) }   // no live recognizer, or it heard nothing
+        if text.isEmpty { text = best?.transcribe(audio) ?? whisper.transcribe(audio) }   // no live recognizer, or it heard nothing
         if let unsure, !QuickCommand.isKnown(text), !WakeWord.isDismissal(text) { onIgnored?(unsure); return }
         if !text.isEmpty { onHearing?(draft); onText?(text) }
     }

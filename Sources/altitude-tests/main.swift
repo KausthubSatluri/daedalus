@@ -1092,6 +1092,20 @@ do {
     check(out.count + rest.count >= total - 1 && out.count + rest.count <= total + 1, "echo: no mic audio is lost")
 }
 
+// Words finished while Parakeet is still loading wait for it; a failed or stuck load doesn't hold them up.
+do {
+    let failed = ParakeetLoad(), t = Date()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { failed.finish(nil) }
+    check(failed.wait() == nil && Date().timeIntervalSince(t) < 1, "parakeet: a failed load hands over to the backup at once")
+    let t2 = Date()
+    check(ParakeetLoad().wait(0.3) == nil && Date().timeIntervalSince(t2) < 1, "parakeet: a stuck load is given up on")
+    if Parakeet.installed {
+        let load = ParakeetLoad()
+        DispatchQueue.global().async { load.finish(try? Parakeet()) }
+        check(load.wait(10) != nil, "parakeet: words wait for the load")
+    }
+}
+
 // Parakeet: hotword collection & zero hallucinations on silence and room noise.
 do {
     let hw = Parakeet.defaultHotwords()

@@ -140,6 +140,21 @@ public final class Parakeet: @unchecked Sendable {
     }
 }
 
+/// Parakeet on its way (~0.8 s): words finished before it's ready wait for it, instead of going to the small model.
+public final class ParakeetLoad: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var result: Parakeet?, over = false
+    public init() {}
+    public func finish(_ p: Parakeet?) { lock.lock(); result = p; over = true; lock.broadcast(); lock.unlock() }
+    /// The model, or nil if it couldn't be loaded or takes longer than `seconds`.
+    public func wait(_ seconds: Double = 3) -> Parakeet? {
+        lock.lock(); defer { lock.unlock() }
+        let end = Date() + seconds
+        while !over, lock.wait(until: end) {}
+        return result
+    }
+}
+
 /// Which speech engine turns your voice into text. Stored in UserDefaults ("sttEngine"), not config.json.
 public enum SpeechEngine: String, CaseIterable, Sendable {
     case parakeet, apple, whisper

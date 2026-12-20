@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
     func applySettings() {
         speaker.voice = settings.ttsVoice; speaker.speed = settings.ttsSpeed; speaker.enabled = settings.speakReplies
         // A different speech model was picked (or finished downloading): load it next time, or now if listening.
-        let parakeetArrived = SpeechEngine.current == .parakeet && Parakeet.installed && parakeet == nil && listener != nil
+        let parakeetArrived = SpeechEngine.current == .parakeet && Parakeet.installed && parakeet == nil && loadingParakeet == nil && listener != nil && !asleep
         if parakeetArrived || (whisperID != nil && whisperID != expectedWhisper.id) {
             let listening = voiceMode
             listener?.stop(); listener = nil; whisper = nil; whisperID = nil; parakeet = nil
@@ -282,7 +282,7 @@ final class AppModel: ObservableObject {
 
     // MARK: Asleep: waiting for the name
 
-    /// Closed, but a small listener waits for "Daedalus". The large speech model, the spare Claude process and the voice are unloaded.
+    /// Closed, but a small listener waits for "Daedalus". The spare Claude process and the voice are unloaded; Parakeet stays, ready for your first words.
     @Published var asleep = false
 
     func sleepUntilCalled() {
@@ -290,7 +290,8 @@ final class AppModel: ObservableObject {
         guard settings.wakeByName, !voiceMode, !overlayVisible, voiceSetup == nil,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         unloadVoice?.cancel(); unloadTTS?.cancel()
-        parakeet = nil; speaker.unload()
+        speaker.unload()
+        loadParakeet()   // stays loaded while asleep: your first words after the name shouldn't be left to the small model
         CLIModel.Pool.shared.drain()
         do {
             let use = expectedWhisper
@@ -299,7 +300,7 @@ final class AppModel: ObservableObject {
                 whisper = try Whisper(model: Whisper.modelURL(use.id)); whisperID = use.id
             }
             let l = listener ?? Listener(whisper: whisper!)
-            l.parakeet = nil; l.live = nil; l.silence = 0.5
+            l.parakeet = parakeet; l.parakeetLoad = loadingParakeet; l.live = nil; l.silence = 0.5
             loadVoicePrint()
             l.profile = VoicePrint.loadProfile()
             l.voice = settings.onlyMyVoice ? voicePrint : nil
@@ -343,6 +344,29 @@ final class AppModel: ObservableObject {
     private var lastPlaying = Date.distantPast
     private var macSoundRetry = Date.distantPast
 
+    private var loadingParakeet: ParakeetLoad?
+    /// Loads the model that hears your requests, in the background, and keeps it: Whisper is only for the name, and a backup.
+    private func loadParakeet() {
+        guard SpeechEngine.current == .parakeet, Parakeet.installed, parakeet == nil, loadingParakeet == nil else { return }
+        let load = ParakeetLoad()
+        loadingParakeet = load; listener?.parakeetLoad = load
+        let t0 = Date()
+        Task.detached(priority: .userInitiated) {
+            let loaded = Result { try Parakeet() }
+            load.finish(try? loaded.get())
+            await MainActor.run {
+                self.loadingParakeet = nil; self.listener?.parakeetLoad = nil
+                switch loaded {
+                case .success(let p):
+                    guard SpeechEngine.current == .parakeet else { return }
+                    self.parakeet = p; self.listener?.parakeet = p
+                    self.log(String(format: "voice: Parakeet loaded in %.2f s", Date().timeIntervalSince(t0)))
+                case .failure(let e): self.log("voice: Parakeet unavailable: \(e.localizedDescription)")
+                }
+            }
+        }
+    }
+
     func toggleVoice() { voiceMode ? stopListening() : startListening() }
 
     /// `recording`: feed this audio file through the same path as the microphone (Macs without a mic, tests, demos).
@@ -380,21 +404,8 @@ final class AppModel: ObservableObject {
                     // Local SkyDive: the speech engine picked in Settings > Voice.
                     switch engine {
                     case .parakeet:
-                        l.parakeet = self.parakeet; l.live = nil
-                        // Loaded alongside: it's already listening, and Whisper covers anything said in that first second.
-                        if Parakeet.installed && self.parakeet == nil {
-                            let t0 = Date()
-                            Task.detached(priority: .userInitiated) {
-                                do {
-                                    let p = try Parakeet()
-                                    await MainActor.run {
-                                        guard self.listener === l, !self.asleep else { return }
-                                        self.parakeet = p; l.parakeet = p
-                                        self.log(String(format: "voice: Parakeet loaded in %.2f s", Date().timeIntervalSince(t0)))
-                                    }
-                                } catch { await MainActor.run { self.log("voice: Parakeet unavailable: \(error.localizedDescription)") } }
-                            }
-                        }
+                        l.parakeet = self.parakeet; l.parakeetLoad = self.loadingParakeet; l.live = nil
+                        self.loadParakeet(); l.parakeetLoad = self.loadingParakeet   // usually loaded already; if not, your words wait for it
                     case .apple:
                         l.parakeet = nil
                         if l.live == nil { l.live = await AppleSpeech.make() }
@@ -476,9 +487,9 @@ final class AppModel: ObservableObject {
     func stopListening() {
         listener?.stop()
         withAnimation(Motion.quick) { voiceMode = false; speakingLevel = 0; userSpeaking = false; if !working { status = "Ready" } }
-        // Free Whisper after 2 idle minutes.
+        // Free Whisper after 2 idle minutes. Parakeet stays.
         unloadVoice?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.listener = nil; self?.whisper = nil; self?.whisperID = nil; self?.parakeet = nil }
+        let w = DispatchWorkItem { [weak self] in self?.listener = nil; self?.whisper = nil; self?.whisperID = nil }
         unloadVoice = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: w)
     }
