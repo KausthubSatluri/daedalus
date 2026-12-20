@@ -86,10 +86,18 @@ public struct Settle: Sendable {
         return false
     }
 
-    /// The address showing in the browser on this display, read just before the last action. Nil: not a browser, or no page.
+    /// The address showing in the browser on this display, read just before the last action: "" if no page shows (a new tab).
+    /// Nil: not a browser, or it didn't answer.
     public static func address(display: CGDirectDisplayID) async -> String? {
         guard let pid = InputDriver.appShowing(in: CGDisplayBounds(display)), isBrowser(pid) else { return nil }
-        return await Agent.within(0.15) { UIElements.toolbarState(app: pid).url } ?? nil
+        return await Agent.within(0.15) { UIElements.toolbarState(app: pid).url ?? "" }
+    }
+
+    /// Whether the page now is another one than before the last action. Without an address from before there's no telling: taking that for
+    /// "another one" made every menu pick, shortcut and scroll in a browser wait 2 s for a page that wasn't coming.
+    public static func arrived(from: String?, now: String?) -> Bool {
+        guard let from, let now else { return false }
+        return from != now
     }
 
     static func isBrowser(_ pid: pid_t) -> Bool {
@@ -97,7 +105,7 @@ public struct Settle: Sendable {
     }
 
     /// Waits until the display is ready. Returns why it stopped waiting.
-    /// `from`: the address before the last action; `patience`: see `patience(after:)`.
+    /// `from`: the address before the last action, nil if it wasn't read; `patience`: see `patience(after:)`.
     public static func wait(display: CGDirectDisplayID, from: String? = nil, before: [UInt8]? = nil, patience: Double = 0, hold: Double? = nil, alone: Bool = false) async throws -> String {
         let start = Date(), area = CGDisplayBounds(display)
         let pid = InputDriver.appShowing(in: area)
@@ -113,7 +121,7 @@ public struct Settle: Sendable {
                 if let u = now.1 { address = u }
             }
             try Task.checkCancellation()
-            if s.ready(picture, loading: loading, arrived: address != from, at: Date().timeIntervalSince(start)) { return s.why }
+            if s.ready(picture, loading: loading, arrived: arrived(from: from, now: address), at: Date().timeIntervalSince(start)) { return s.why }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }

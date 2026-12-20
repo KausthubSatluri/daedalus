@@ -346,8 +346,12 @@ public final class Listener: @unchecked Sendable {
             return
         }
         if justWoken {   // it woke while you were still talking: the rest of that breath is your request, if any
+            let draft = lastDraft
             reset(); onSpeaking?(false)
-            if let rest = WakeWord.called(whisper.transcribe(audio, prompt: WakeWord.hint)), !rest.isEmpty { onRequest?(rest) }
+            // The better model if it's loaded by now and caught the name; the small one is only for the name.
+            if let rest = parakeet.flatMap({ WakeWord.called($0.transcribe(audio)) }) ?? WakeWord.called(whisper.transcribe(audio, prompt: WakeWord.hint)), !rest.isEmpty {
+                onHearing?(WakeWord.called(draft) ?? draft); onRequest?(rest)
+            }
             return
         }
         // The whole turn is judged at once: far more reliable than any single 1.5 s piece.
@@ -369,7 +373,7 @@ public final class Listener: @unchecked Sendable {
         onSpeaking?(false)
         guard audio.count > 16000 * 3 / 10 else { return }
         if text.isEmpty { text = parakeet?.transcribe(audio) ?? whisper.transcribe(audio) }   // no live recognizer, or it heard nothing
-        if let unsure, !QuickCommand.isKnown(text) { onIgnored?(unsure); return }
+        if let unsure, !QuickCommand.isKnown(text), !WakeWord.isDismissal(text) { onIgnored?(unsure); return }
         if !text.isEmpty { onHearing?(draft); onText?(text) }
     }
 

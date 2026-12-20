@@ -241,6 +241,14 @@ final class AppModel: ObservableObject {
 
     private var draft = ""
 
+    /// Your finished words, sent with whatever else they may have been.
+    private func heardFinal(_ t: String) {
+        hear(t, final: true)
+        let note = QuickCommand.isKnown(t) ? nil : Hearing.note(t, draft: draft); draft = ""
+        if let note { log("voice: \(note)") }
+        send(t, note: note)
+    }
+
     /// `note`: what else the words may have been (see `Hearing`), for the model only.
     func send(_ text: String, note: String? = nil) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -298,7 +306,7 @@ final class AppModel: ObservableObject {
             l.onText = nil; l.onPartial = nil; l.onLevel = nil; l.onSpeaking = nil; l.onJudged = nil
             l.onIgnored = nil   // a video playing all day shouldn't fill the log
             l.onRestart = { why in Task { @MainActor in self.log("voice: microphone reopened" + (why.map { " failed: \($0)" } ?? "")) } }
-            l.onRequest = { rest in Task { @MainActor in self.hear(rest, final: true); self.send(rest) } }
+            l.onRequest = { rest in Task { @MainActor in self.heardFinal(rest) } }
             l.onWake = { rest in Task { @MainActor in self.wake(rest) } }
             try l.start()
             listener = l; asleep = true
@@ -400,10 +408,7 @@ final class AppModel: ObservableObject {
                     l.onJudged = { sim, share in Task { @MainActor in self.log(String(format: "voice: match %.2f", sim) + (share.map { String(format: ", room share %.2f", $0) } ?? "")) } }
                     l.onHearing = { d in Task { @MainActor in self.draft = d } }
                     l.onText = { t in Task { @MainActor in
-                        self.hear(t, final: true)
-                        let note = QuickCommand.isKnown(t) ? nil : Hearing.note(t, draft: self.draft); self.draft = ""
-                        if let note { self.log("voice: \(note)") }
-                        self.send(t, note: note)
+                        self.heardFinal(t)
                     } }
                     l.onPartial = { t in Task { @MainActor in self.hear(t, final: false) } }
                     l.onLevel = { v in Task { @MainActor in self.speakingLevel = v } }

@@ -94,3 +94,8 @@ took 0.65 and 0.73 s to begin loading from a new tab, and one look came before t
 Silence after the words makes no difference to Parakeet (`altitude-tests trail`: 38-39 of 54 right at 0.1-1.2 s), but the same words are heard
 differently from pass to pass (12 of 54), and most misses are names. So the last draft goes to the model when it differs from the final
 text, with apps the words sound like. Turns end later after a trailing word or a long sentence, judged on a draft made after the last word.
+
+## Where the time goes (second real session, 2026-12-20)
+45 s of model tasks: thinking 33.8 s, settling 7.7 s. First word: median 2.35 s before the speech notes, 2.42 s after, so they cost nothing
+noticeable; the number of trips does (about 2.5 s each). Three 2 s settles came from treating an address that wasn't read before the action as
+a new page (`Settle.arrived`); shortcuts in a browser now settle in 0.4-0.7 s.

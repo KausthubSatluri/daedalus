@@ -803,6 +803,8 @@ do {
     check(ads.0 > 1.7 && ads.0 < 2.1 && ads.1 == "shown, still loading", "settle: a page that's showing is used though something keeps loading (\(ads))")
     let dead = looks { _ in (page, true) }
     check(dead.0 >= 5 && dead.0 < 5.3, "settle: a page that never arrives ends the wait (\(dead))")
+    check(!Settle.arrived(from: nil, now: "https://a.com") && Settle.arrived(from: "", now: "https://a.com") && !Settle.arrived(from: "https://a.com", now: "https://a.com")
+          && !Settle.arrived(from: "https://a.com", now: nil), "settle: an address not read before isn't a new page")
     check(Settle.changed(page, other) == 100 && Settle.changed(page, page) == 0 && Settle.changed(page, [1]) == 100 && abs(Settle.changed(page, flicker(100)) - 1) < 0.001, "settle: percent changed")
     check(UIElements.loadingButton("Stop loading this page") == true && UIElements.loadingButton("Stop") == true && UIElements.loadingButton("Reload this page") == false
           && UIElements.loadingButton("Reload") == false && UIElements.loadingButton("Stop sharing") == nil && UIElements.loadingButton("") == nil, "settle: which button means loading")
