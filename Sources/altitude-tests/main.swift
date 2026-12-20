@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import ImageIO
 // Assert-based tests (Command Line Tools ship no XCTest). Run: swift run altitude-tests
 import Foundation
 import AltitudeCore
@@ -58,6 +59,65 @@ if CommandLine.arguments.dropFirst().first == "cli-parallel", CommandLine.argume
     try await Task.sleep(nanoseconds: 700_000_000); stopped.cancel()
     print("stopped:", await stopped.value, "| alongside it:", await other, "| after:", await one("after"), "| same process:", await Antigravity.shared.isWarm)
     await Antigravity.shared.drain()
+    exit(0)
+}
+
+// `altitude-tests settle <folder> <url>...`: opens each page in its own Safari window and records the screen for 5 s: how much of it
+// changes from one small capture to the next, and how far each is from the final picture. For judging how long to wait before
+// looking (the end of `Agent.step`). Writes settle.csv and the captures to the folder. Nobody may be using the Mac.
+if CommandLine.arguments.dropFirst().first == "settle", CommandLine.arguments.count >= 4 {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    func osa(_ script: String) -> String {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-e", "with timeout of 10 seconds", "-e", script, "-e", "end timeout"]
+        p.standardOutput = out; try? p.run(); p.waitUntilExit()
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func gray(_ jpeg: Data) -> (w: Int, px: [UInt8]) {
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil), let im = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return (0, []) }
+        var px = [UInt8](repeating: 0, count: im.width * im.height)
+        px.withUnsafeMutableBytes { b in
+            CGContext(data: b.baseAddress, width: im.width, height: im.height, bitsPerComponent: 8, bytesPerRow: im.width,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?.draw(im, in: CGRect(x: 0, y: 0, width: im.width, height: im.height))
+        }
+        return (im.width, px)
+    }
+    /// Percent of pixels that clearly differ, and the rectangle they're in.
+    func diff(_ a: (w: Int, px: [UInt8]), _ b: (w: Int, px: [UInt8])) -> (pct: Double, box: String) {
+        guard a.px.count == b.px.count, a.w > 0 else { return (100, "") }
+        var n = 0, x0 = Int.max, x1 = -1, y0 = Int.max, y1 = -1
+        for i in a.px.indices where abs(Int(a.px[i]) - Int(b.px[i])) > 24 {
+            n += 1; let x = i % a.w, y = i / a.w
+            x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+        }
+        return (100 * Double(n) / Double(a.px.count), n == 0 ? "" : "\(x0)-\(x1)x\(y0)-\(y1)")
+    }
+    let window = osa("tell application \"Safari\"\nactivate\nmake new document\nreturn id of front window\nend tell")
+    guard Int(window) != nil else { print("can't control Safari"); exit(1) }
+    defer { _ = osa("tell application \"Safari\" to close window id \(window)") }
+    Thread.sleep(forTimeInterval: 1)
+    var csv = "page,t,capture_s,exact,prev_pct,final_pct,box\n"
+    for (n, url) in CommandLine.arguments.dropFirst(3).enumerated() {
+        _ = osa("tell application \"Safari\" to set URL of current tab of window id \(window) to \"\(url)\"")
+        let t0 = Date()
+        var shots: [(t: Double, took: Double, hash: UInt64, g: (w: Int, px: [UInt8]))] = []
+        while Date().timeIntervalSince(t0) < 5 {
+            let s0 = Date()
+            let f = try await Screen.capture(maxWidth: 480)
+            let t = s0.timeIntervalSince(t0)
+            try f.jpeg.write(to: dir.appendingPathComponent(String(format: "%d-%04d.jpg", n, Int(t * 1000))))
+            shots.append((t, Date().timeIntervalSince(s0), f.hash, gray(f.jpeg)))
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        for (i, s) in shots.enumerated() {
+            let p = i > 0 ? diff(shots[i - 1].g, s.g) : (100, "")
+            csv += String(format: "%d,%.2f,%.3f,%d,%.2f,%.2f,%@\n", n, s.t, s.took, i > 0 && shots[i - 1].hash == s.hash ? 1 : 0, p.0, diff(s.g, shots.last!.g).pct, p.1)
+        }
+        print(n, url, shots.count, "captures")
+    }
+    try csv.write(to: dir.appendingPathComponent("settle.csv"), atomically: true, encoding: .utf8)
+    _ = osa("tell application \"Safari\" to close window id \(window)")
     exit(0)
 }
 

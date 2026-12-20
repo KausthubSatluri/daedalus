@@ -49,3 +49,23 @@ Daedalus is open and listening, but nothing is sent to the model.
 
 Measured in the same way with a screenshot (`altitude-tests cli-parallel <shot.jpg>`): first reply 3.14, 2.94, 2.99 s cold and
 1.69, 2.21, 2.05 s warmed; three at once, all done in 2.54 and 2.53 s.
+
+## Waiting before a look (measured 2026-12-20, nothing changed yet)
+After actions, `Agent.step` captures the screen until two small captures match on every pixel (at most 10). Over 583 looks in the
+log, the gap from the last action to the next look had a median of 1.8 s; 31% were over 2.4 s.
+Recorded with `altitude-tests settle` (eight pages, one load each, Safari, fast connection; rules replayed on the recordings):
+
+| Page | Looks final at | Current rule looks at | Ignoring the menu bar and changes under 0.5% |
+|---|---|---|---|
+| example.com | 0.4 s | 1.3 s | 0.6 s |
+| Hacker News | 0.3 s | 0.9 s | 0.6 s |
+| Wikipedia, Skytree | 0.9 s | 1.7 s | 1.1 s |
+| Hacker News, new | 0.2 s | 1.1 s | 0.3 s |
+| Wikipedia, Eiffel | 1.7 s (readable from 0.9 s; then a banner moves everything) | 0.6 s: still the old page | 0.3 s: still the old page |
+| GitHub releases | 2.4 s | 0.3 s: still the old page | 0.3 s: still the old page |
+| apple.com | 1.5 s (readable from 0.8 s) | 1.1 s | 1.1 s |
+| DuckDuckGo | 2.7 s | 1.1 s: blank, no results | 0.3 s: still the old page |
+
+- Menu bar icons alone break the exact match: on a still screen about 6 in 10 captures differed from the one before.
+- A still picture doesn't mean loaded: the old page stays up until the new one arrives. Ignoring small changes by itself would make
+  early looks more common, so it needs a "still loading" signal from the browser as well (not tried yet; Safari, then Zen).
