@@ -50,8 +50,8 @@ Daedalus is open and listening, but nothing is sent to the model.
 Measured in the same way with a screenshot (`altitude-tests cli-parallel <shot.jpg>`): first reply 3.14, 2.94, 2.99 s cold and
 1.69, 2.21, 2.05 s warmed; three at once, all done in 2.54 and 2.53 s.
 
-## Waiting before a look (measured 2026-12-20, nothing changed yet)
-After actions, `Agent.step` captures the screen until two small captures match on every pixel (at most 10). Over 583 looks in the
+## Waiting before a look (measured 2026-12-20)
+The old rule: after actions, `Agent.step` captured the screen until two small captures match on every pixel (at most 10). Over 583 looks in the
 log, the gap from the last action to the next look had a median of 1.8 s; 31% were over 2.4 s.
 Recorded with `altitude-tests settle` (eight pages, one load each, Safari, fast connection; rules replayed on the recordings):
 
@@ -67,5 +67,15 @@ Recorded with `altitude-tests settle` (eight pages, one load each, Safari, fast 
 | DuckDuckGo | 2.7 s | 1.1 s: blank, no results | 0.3 s: still the old page |
 
 - Menu bar icons alone break the exact match: on a still screen about 6 in 10 captures differed from the one before.
-- A still picture doesn't mean loaded: the old page stays up until the new one arrives. Ignoring small changes by itself would make
-  early looks more common, so it needs a "still loading" signal from the browser as well (not tried yet; Safari, then Zen).
+- A still picture doesn't mean loaded: the old page stays up until the new one arrives.
+
+The rule now (`Settle.swift`; `ALTITUDE_SETTLE=0` gives the old one): ignore the menu bar and changes under 0.3%, and wait while the
+browser says it's loading. Safari: its Stop/Reload button. Zen: the page's `AXLoadingProgress` (0.5 at once on the old page, 0, then 1);
+Zen doesn't expose the button. Chrome should work by either but wasn't tried. Limits: 1.2 s still after the new page shows, 5 s in all.
+After Return or a click in a browser, a still screen isn't believed until loading began, the address changed, or 1.2/0.8 s passed: Safari
+took 0.65 and 0.73 s to begin loading from a new tab, and one look came before that.
+
+- Safari, 5 pages with the final rule: all fully loaded at the look (0.9-2.9 s). Zen, 2 pages, before the Return/click rule: both right.
+- Real tasks (`SWITCH=ALTITUDE_SETTLE scripts/compare-hard.sh`), final rule: release 11.2 and 9.5 s, news 12.7 s; old rule in the same session
+  24.3, 16.9 and 19.1 s, but most of that gap was slow replies and missteps. The wait itself averaged 1.1 s against 1.7 s.
+- `--page-watch` and `--settle-test` (see `AltitudeApp.swift`) check another browser. Never start a second copy of Zen to test: it runs its updater.

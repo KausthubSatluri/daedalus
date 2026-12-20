@@ -106,6 +106,9 @@ tests, including similar phrases that must *not* match, and return what really h
 - Screenshots are 1512 px wide: 1024 missed more small text, 1800 was slower and no better. (An old saved 1024 loads as 1512.)
 - Frozen system widgets can make Accessibility calls hang. Keep the timeouts and the cached list of menu bar owners.
 
+- Waiting for the screen to stop changing isn't enough (`Settle.swift`): menu bar icons never stop, and an old page is perfectly still while
+  the next one loads. Ask the browser whether it's loading, and give it a moment to begin (Safari: up to 0.7 s).
+
 **Voice**
 - Judge the voice over the whole turn, on voiced audio only. Judging pieces cut commands in half.
 - Audio is matched to the Mac's own sound by host clock. Don't replace that with fixed delays.

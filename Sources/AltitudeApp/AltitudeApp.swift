@@ -167,6 +167,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? log.write(toFile: out, atomically: true, encoding: .utf8); exit(0)
                 }
             }
+            // `--page-watch <seconds> <file>`: whether the front browser says its page is loading, each time that changes.
+            if let i = args0.firstIndex(of: "--page-watch"), i + 2 < args0.count, let secs = Double(args0[i + 1]) {
+                let out = args0[i + 2]
+                Task.detached {
+                    let t0 = Date(); var log = "", last = "", slowest = 0.0
+                    while Date().timeIntervalSince(t0) < secs {
+                        let a = Date()
+                        if let pid = InputDriver.appShowing(in: CGDisplayBounds(Screen.displayID())) {
+                            let s = UIElements.toolbarState(app: pid), took = Date().timeIntervalSince(a), now = (s.loading.map { "\($0)" } ?? "unknown") + " " + UIElements.pageAttributes(app: pid)
+                            slowest = max(slowest, took)
+                            if now != last { log += String(format: "%.2f loading: %@ (read in %.3fs, %d elements)", a.timeIntervalSince1970, now, took, s.visited) + (last.isEmpty ? " buttons: \(s.buttons)" : "") + "\n"; last = now }
+                        }
+                        try? await Task.sleep(for: .milliseconds(40))
+                    }
+                    log += String(format: "slowest read %.3fs\n", slowest)
+                    try? log.write(toFile: out, atomically: true, encoding: .utf8); exit(0)
+                }
+                return
+            }
+            // `--settle-test <folder> <url>...`: opens each page in Safari and waits as a task does; saves the screen then and 3 s later.
+            // For checking that it neither looks too early nor waits too long. Run it with its own Safari window in front.
+            // "next" instead of a URL: waits for the front browser, whichever it is, to go somewhere by itself.
+            if let i = args0.firstIndex(of: "--settle-test"), i + 2 < args0.count {
+                let dir = URL(fileURLWithPath: args0[i + 1]), urls = args0[(i + 2)...].compactMap { URL(string: $0) }
+                Task {
+                    let d = Screen.displayID(); var log = ""
+                    for (n, u) in urls.enumerated() {
+                        let safari = URL(fileURLWithPath: "/Applications/Safari.app"), from = await Settle.address(display: d), t = Date()
+                        if u.absoluteString != "next" { _ = try? await NSWorkspace.shared.open([u], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration()) }
+                        else if let pid = InputDriver.appShowing(in: CGDisplayBounds(d)) {
+                            for _ in 0..<400 where UIElements.pageLoading(app: pid) != true { try? await Task.sleep(for: .milliseconds(30)) }
+                        }
+                        try? await Task.sleep(for: .milliseconds(120))
+                        let opened = Date().timeIntervalSince(t), why = (try? await Settle.wait(display: d, from: from, patience: 1.2)) ?? "failed", took = Date().timeIntervalSince(t)
+                        let now = try? await Screen.capture(maxWidth: 800, display: d)
+                        try? await Task.sleep(for: .seconds(3))
+                        let later = try? await Screen.capture(maxWidth: 800, display: d)
+                        try? now?.jpeg.write(to: dir.appendingPathComponent("\(n)-a.jpg")); try? later?.jpeg.write(to: dir.appendingPathComponent("\(n)-b.jpg"))
+                        log += String(format: "%d %@ looked at %.2fs (opening took %.2fs): %@\n", n, u.host() ?? "", took, opened, why)
+                        try? log.write(to: dir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+                    }
+                    try? (log + "end\n").write(to: dir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8); exit(0)
+                }
+                return
+            }
             // `--quick "volume 20%;mute;wait 2" <file>`: run instant commands one after another and write what each said.
             if let i = args0.firstIndex(of: "--quick"), i + 2 < args0.count {
                 let list = args0[i + 1].split(separator: ";").map(String.init), out = args0[i + 2]

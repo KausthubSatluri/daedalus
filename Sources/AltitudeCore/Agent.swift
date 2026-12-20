@@ -454,6 +454,7 @@ public final class Agent: @unchecked Sendable {
         var failed: [String] = []
         switchedScreen = false
         knownElements = Set(elements.map(PlanAhead.key))
+        var address: String?
         for (i, a) in review.actions.enumerated() {
             try Task.checkCancellation()
             var a = a
@@ -462,6 +463,7 @@ public final class Agent: @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 250_000_000)   // a field clicked a moment ago isn't focused yet: text went nowhere
             }
             if i + 1 < review.actions.count, !settings.dryRun, review.actions[i + 1]["next"] != nil || review.actions[i + 1]["expect"] != nil { await rememberScreen(actFrame) }
+            if i == review.actions.count - 1, !settings.dryRun, Self.settles, Settle.patience(after: a) > 0 { address = await Settle.address(display: frame.displayID) }
             if let err = try await perform(a, frame: actFrame, normalized: norm) {
                 failed.append("action \(i + 1) \(Self.compactJSON(a, fallback: "")): \(err)")
                 // The rest counted on this one: "open Find My" failed, and the cmd+q after it quit Claude.
@@ -523,17 +525,22 @@ public final class Agent: @unchecked Sendable {
         idleSteps = review.actions.isEmpty && !done ? idleSteps + 1 : 0
         if idleSteps >= 3 { throw AgentStop(reason: "the model stopped making progress (three steps with no action).") }
         if idleSteps > 0 { feedback.append("You sent no actions last step. Act now toward the goal, wait with {\"wait\":2}, or set done=true if it is complete.") }
-        // Let the UI settle before the next look: after actions, until two quick captures match (a page finished
-        // loading, a menu finished opening), up to 2.5 s. This replaced whole model steps spent on {"wait":2}.
+        // Let the UI settle before the next look (see `Settle`). This replaced whole model steps spent on {"wait":2}.
+        // ALTITUDE_SETTLE=0: the rule before, two captures equal in every pixel, for comparing the two.
         try await Task.sleep(nanoseconds: UInt64(settings.actionSpeed == .fast ? 80_000_000 : 120_000_000))
         if acted && !done, settings.dryRun == false {
-            var last: UInt64?
-            for _ in 0..<10 {
-                guard let h = try? await Screen.capture(maxWidth: 480, display: frame.displayID).hash else { break }
-                if h == last { break }
-                last = h
-                try await Task.sleep(nanoseconds: 150_000_000)
+            let start = Date()
+            var why = "old rule"
+            if Self.settles { why = try await Settle.wait(display: frame.displayID, from: address, patience: Settle.patience(after: failed.isEmpty ? review.actions.last : nil)) } else {
+                var last: UInt64?
+                for _ in 0..<10 {
+                    guard let h = try? await Screen.capture(maxWidth: 480, display: frame.displayID).hash else { break }
+                    if h == last { break }
+                    last = h
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                }
             }
+            emit(.step(String(format: "settled in %.2fs (%@)", Date().timeIntervalSince(start), why)))
         }
         return done
     }
@@ -668,6 +675,7 @@ public final class Agent: @unchecked Sendable {
         return false
     }
 
+    static let settles = ProcessInfo.processInfo.environment["ALTITUDE_SETTLE"] != "0"
     nonisolated(unsafe) static var shotIndex = 0
     /// The value if it arrives within `seconds`, else nil (the work itself carries on and is dropped).
     static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {

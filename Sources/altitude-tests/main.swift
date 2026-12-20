@@ -673,6 +673,41 @@ do {
     check(none == "error", "agy: a missing program is an error, not a hang")
 }
 
+// Waiting before a look: stills, loading pages, and small flickers.
+do {
+    let page = [UInt8](repeating: 40, count: 10_000), other = [UInt8](repeating: 200, count: 10_000)
+    func flicker(_ n: Int) -> [UInt8] { var p = page; for i in 0..<n { p[i] = 255 }; return p }
+    /// Feeds one picture every 0.2 s; the time it would look, and why.
+    func looks(patience: Double = 0, arrivedAt: Double = 99, _ frames: (Int) -> ([UInt8], Bool?)) -> (Double, String) {
+        var s = Settle(patience: patience)
+        for i in 0..<60 { let t = Double(i) * 0.2, f = frames(i); if s.ready(f.0, loading: f.1, arrived: t >= arrivedAt, at: t) { return (t, s.reason) } }
+        return (99, "never")
+    }
+    check(looks { _ in (page, nil) } == (0.2, "still"), "settle: a still screen is looked at on the second picture")
+    check(looks { i in (flicker(i % 2 * 20), nil) }.0 == 0.2, "settle: a blinking cursor doesn't hold it up")
+    check(looks { i in (i < 4 ? flicker(i * 500) : page, nil) }.0 > 0.8, "settle: a menu still opening does")
+    check(looks { i in (i % 2 == 0 ? page : other, nil) } == (2.6, "still moving"), "settle: a video can't hold it up for long")
+    // The old page stays up, perfectly still, until the new one arrives at 2 s.
+    let slow = looks { i in (i < 10 ? page : other, i < 12) }
+    check(slow.0 >= 2.4 && slow.0 < 2.8 && slow.1 == "loaded", "settle: waits for a slow page while the old one still shows (\(slow))")
+    // Return in a new tab: for 0.8 s nothing moves and nothing says it's loading, then it starts.
+    let late = looks(patience: 1.2) { i in (i < 10 ? page : other, i >= 4 && i < 11) }
+    check(late.0 >= 2.2 && late.0 < 2.6 && late.1 == "loaded", "settle: waits for a page that's slow to even start (\(late))")
+    check(looks(patience: 0.8) { _ in (page, false) }.0 == 0.8, "settle: a click that goes nowhere costs little")
+    check(looks(patience: 1.2, arrivedAt: 0.2) { _ in (page, false) }.0 == 0.2, "settle: a page that has already arrived isn't waited for")
+    check(Settle.patience(after: ["key": "Return"]) == 1.2 && Settle.patience(after: ["press": 3]) == 0.8 && Settle.patience(after: ["type": "x"]) == 0 && Settle.patience(after: nil) == 0, "settle: patience fits the action")
+    let ads = looks { i in (i < 3 ? page : other, true) }
+    check(ads.0 > 1.7 && ads.0 < 2.1 && ads.1 == "shown, still loading", "settle: a page that's showing is used though something keeps loading (\(ads))")
+    let dead = looks { _ in (page, true) }
+    check(dead.0 >= 5 && dead.0 < 5.3, "settle: a page that never arrives ends the wait (\(dead))")
+    check(Settle.changed(page, other) == 100 && Settle.changed(page, page) == 0 && Settle.changed(page, [1]) == 100 && abs(Settle.changed(page, flicker(100)) - 1) < 0.001, "settle: percent changed")
+    check(UIElements.loadingButton("Stop loading this page") == true && UIElements.loadingButton("Stop") == true && UIElements.loadingButton("Reload this page") == false
+          && UIElements.loadingButton("Reload") == false && UIElements.loadingButton("Stop sharing") == nil && UIElements.loadingButton("") == nil, "settle: which button means loading")
+    let zen = [(true, 0.5), (true, 0), (true, 1)].map { UIElements.pageLoading(loaded: $0.0, progress: $0.1) }   // as Zen reports: leaving, loading, done
+    check(zen == [true, true, false] && UIElements.pageLoading(loaded: false, progress: nil) == true && UIElements.pageLoading(loaded: true, progress: nil) == false
+          && UIElements.pageLoading(loaded: nil, progress: nil) == nil, "settle: a page's own progress")
+}
+
 // "Screen unchanged" must notice small changes, e.g. two new digits on a calculator.
 do {
     func image(dot: Bool) -> CGImage {

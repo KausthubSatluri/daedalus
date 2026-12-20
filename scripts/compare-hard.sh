@@ -3,6 +3,8 @@
 #   scripts/compare-hard.sh [app]     at most 10 minutes; uses the mouse, so only while nobody is at the Mac. Set OUT for a results file.
 # Uses Safari, not the user's own browser, so their tabs can't be closed by mistake. Leftovers are counted, then closed here:
 # only tabs on the sites used that weren't open before, and only TextEdit documents that weren't there before.
+# SWITCH=ALTITUDE_SETTLE compares the waiting rule before each look instead.
+SWITCH=${SWITCH:-ALTITUDE_PLAN_AHEAD}; NAME=${${SWITCH#ALTITUDE_}:l}
 APP=${1:-$HOME/Applications/Daedalus.app}; LOG=~/Library/Logs/Altitude.log; END=$(($(date +%s) + 600))
 osa() { perl -e 'alarm 12; exec @ARGV' osascript "$@" 2>/dev/null; }
 quit() { osa -e 'tell application id "dev.altitude.Altitude" to quit'; for i in {1..30}; do pgrep -x Daedalus >/dev/null || return; sleep 0.1; done; }
@@ -46,9 +48,9 @@ DOCS0=$(docs) || { echo "can't control TextEdit (macOS permission)"; exit 1; }
 osa -e 'tell application "Safari" to count windows' >/dev/null || { echo "can't control Safari (macOS permission)"; exit 1; }
 TABS0=$(tabs)
 run() {   # mode name cap request; the answer check is check_<name>, given the new log lines
-  [ $(($(date +%s) + 25)) -gt $END ] && { echo "plan=$1 $2 skipped: 10 minutes are up"; return; }
+  [ $(($(date +%s) + 25)) -gt $END ] && { echo "$NAME=$1 $2 skipped: 10 minutes are up"; return; }
   local start=$(wc -l < $LOG) cap=$3 left=$((END - $(date +%s))); [ $left -lt $cap ] && cap=$left
-  quit; open -n --env ALTITUDE_PLAN_AHEAD=$1 "$APP" --args --run "$4"
+  quit; open -n --env $SWITCH=$1 "$APP" --args --run "$4"
   local t0=$(date +%s)
   while [ $(($(date +%s) - t0)) -lt $cap ]; do sleep 0.5; tail -n +$((start + 1)) $LOG | grep -qE '^[0-9.]+ (done\(|confirm\(|error\(|status\("Stopped)' && break; done
   sleep 1.5; local part=$(tail -n +$((start + 1)) $LOG); quit
@@ -56,7 +58,7 @@ run() {   # mode name cap request; the answer check is check_<name>, given the n
   local answer=$(check_$2 "$part" && echo right || echo WRONG)
   [ $2 = heights ] && echo "   document: $(osa -e 'tell application "TextEdit" to get text of document 1' | tr '\n\r' '||')"
   local left_tabs=$(tabs | grep -vxF "${TABS0:-none}" | grep -c .)
-  local line="plan=$1 $2 secs=$secs looks=$(echo $part | grep -c ' usage(') answer=$answer tabs-left=$left_tabs$(echo $part | grep -q Resuming && echo ' USER-TOUCHED')"
+  local line="$NAME=$1 $2 secs=$secs looks=$(echo $part | grep -c ' usage(') answer=$answer tabs-left=$left_tabs$(echo $part | grep -q Resuming && echo ' USER-TOUCHED')"
   echo $line; [ -n "$OUT" ] && { echo $line >> $OUT; echo "== $line\n$part" >> $OUT.log; }
   sweep
 }
