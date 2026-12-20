@@ -79,7 +79,8 @@ The app was renamed, but these keep the old name on purpose:
    model, and a mismatch stops the batch. Controls with consequences (send, delete, buy) are never pressed unseen.
    `scripts/compare-plan.sh` times it against the old prompt (`ALTITUDE_PLAN_AHEAD=0`).
 5. `Input.swift` does mouse, keys and windows; `UIElements.swift` reads elements through Accessibility; `Screen.swift` captures.
-6. `CLIModels.swift` keeps a `claude` process warm. The user runs the Claude Code CLI with Opus at low effort, by choice: don't
+6. `Antigravity.swift` runs any number of requests at once on one `agy acp` process, started at the wake word (design and timings:
+   `docs/parallel.md`). `CLIModels.swift` keeps a `claude` process warm. The user runs the Claude Code CLI with Opus at low effort, by choice: don't
    switch the model or provider unless asked.
 
 `AltitudeApp/` is the interface: `AppModel.swift` (state, sleep and wake), `Overlay.swift`, `SettingsView.swift`.

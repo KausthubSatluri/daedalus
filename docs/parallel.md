@@ -1,6 +1,7 @@
 # Parallel: plan while the user talks, act when they stop, read while it works
 
-Status: design only, plus `scripts/compare-parallel.py`. Nothing here is in the app yet. Built on `plan-ahead`.
+Status: the shared connection and the early start are built (`Sources/AltitudeCore/Antigravity.swift`). The app still asks one thing
+at a time: steps 1-4 below come next. Built on `plan-ahead`.
 
 ## Goal
 Fewer stops for a model decision, and no idle waiting at the ones that remain. A step with a screenshot waits about 2-5 s for
@@ -37,9 +38,14 @@ Only tabs the agent opened are closed, and only after a successful capture.
 
 - All answers were right. Three at once are not queued, and one `agy acp` process is enough (one session per request).
 - For three short pages, one joined request is as fast as three readers. Readers matter for overlap, long pages or many pages.
-- Cold start: 0.3 s for the process and 0.9 s for its first session; later sessions take about 0.01 s. The app lets the process
-  exit after 60 s idle, so starting it at the wake word should save about 1.2 s on the first request.
-- Not measured: screenshots in parallel, more than three at once, long runs or usage limits.
+- Cold start: 0.3 s for the process and 0.9 s for its first session; later sessions take about 0.01 s.
+- Not measured: more than three at once, long runs or usage limits.
 
-`ACPPool` in `CLIModels.swift` handles one request at a time and restarts the process when busy; it needs to match replies to
-sessions, as the script does, before the app can do any of this.
+## Built: one connection, many requests
+`Antigravity` keeps one `agy acp` process and gives every request its own session; a task's next step goes back to its own. Stopping
+or failing one request leaves the others alone. `CLIModel.warm` starts the process when Daedalus opens or hears its name, and
+again at the first words if it has exited after 60 s idle. Background talk can therefore keep the process running while
+Daedalus is open and listening, but nothing is sent to the model.
+
+Measured in the same way with a screenshot (`altitude-tests cli-parallel <shot.jpg>`): first reply 3.14, 2.94, 2.99 s cold and
+1.69, 2.21, 2.05 s warmed; three at once, all done in 2.54 and 2.53 s.

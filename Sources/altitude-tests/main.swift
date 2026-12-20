@@ -28,6 +28,39 @@ if CommandLine.arguments.dropFirst().first == "cli" {
     exit(0)
 }
 
+// `altitude-tests cli-parallel <shot.jpg>`: Antigravity's first reply from cold and after warming, then three screenshot requests at once.
+if CommandLine.arguments.dropFirst().first == "cli-parallel", CommandLine.arguments.count >= 3 {
+    let cfg = Settings.load().active
+    guard cfg.kind == .antigravity else { print("the active provider isn't Antigravity"); exit(1) }
+    let jpeg = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+    @Sendable func one(_ tag: String) async -> String {
+        let t0 = Date()
+        do {
+            let (r, _) = try await ChatClient(cfg).stream([ChatMessage(.system, "Reply with ONE JSON object."),
+                ChatMessage(.user, "Reply {\"id\":\"\(tag)\",\"app\":\"the app in front in the screenshot\"}", jpeg: jpeg)]) { _ in }
+            return String(format: "%.2f s %@", Date().timeIntervalSince(t0), r.contains("\"\(tag)\"") ? "right" : "WRONG: \(r.prefix(80))")
+        } catch { return "FAILED: \(error.localizedDescription)" }
+    }
+    _ = CLIModel.binary(.antigravity)   // looking up the shell's PATH happens once per launch; not timed
+    for i in 1...3 {
+        await Antigravity.shared.drain(); print("cold  ", await one("c\(i)"))
+        await Antigravity.shared.drain(); await Antigravity.shared.warm(); print("warmed", await one("w\(i)"))
+    }
+    for i in 1...2 {
+        let t0 = Date()
+        async let a = one("a\(i)"), b = one("b\(i)"), c = one("d\(i)")
+        let all = await [a, b, c]
+        print(String(format: "3 at once: all done %.2f s | ", Date().timeIntervalSince(t0)) + all.joined(separator: " | "))
+    }
+    // Stopping one request must not disturb another, or the next.
+    let stopped = Task { await one("stop") }
+    async let other = one("other")
+    try await Task.sleep(nanoseconds: 700_000_000); stopped.cancel()
+    print("stopped:", await stopped.value, "| alongside it:", await other, "| after:", await one("after"), "| same process:", await Antigravity.shared.isWarm)
+    await Antigravity.shared.drain()
+    exit(0)
+}
+
 // `altitude-tests cli-shot <n> <provider> <model> [shot.jpg]`: n-step ContextWindow + screenshot benchmark via ChatClient.
 if CommandLine.arguments.dropFirst().first == "cli-shot" {
     let args = Array(CommandLine.arguments.dropFirst(2))
@@ -491,6 +524,93 @@ do {
     check(!pSys.reuseSession, "acpPlan resets session when system prompt changes")
     let pSingle = CLIModel.acpPlan([ChatMessage(.system, "SYS"), ChatMessage(.user, "Reply 2")], activeSession: s1, model: "gemini-4-hydrogen-low")
     check(!pSingle.reuseSession, "acpPlan never reuses session across unrelated single-turn calls")
+}
+
+// Antigravity: several requests share one process. A small script stands in for `agy`, so it can be slow, fail, hang or crash.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("daedalus-agy-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let script = dir.appendingPathComponent("agy.py"), log = dir.appendingPathComponent("log")
+    try #"""
+    import json, os, sys, threading, time
+    lock, n, turns = threading.Lock(), 0, {}
+    def log(s):
+        with lock: open(sys.argv[1], "a").write(s + "\n")
+    def out(o):
+        with lock: print(json.dumps(o), flush=True)
+    def chunk(sid, t): out({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": t}}}})
+    def answer(i, sid, text):
+        word, _, rest = text.partition(" ")
+        if word == "crash": os._exit(3)
+        if word == "hang": return
+        if word == "fail": out({"id": i, "error": {"message": "quota"}}); return
+        if word == "tool": out({"id": 900, "method": "session/request_permission", "params": {"sessionId": sid}})
+        chunk(sid, "<" + rest); time.sleep(0.4); chunk(sid, ">"); out({"id": i, "result": {}})
+    log("start")
+    for line in sys.stdin:
+        o = json.loads(line); m, i, p = o.get("method"), o.get("id"), o.get("params", {})
+        if m is None: log("denied" if o["result"]["outcome"]["outcome"] == "cancelled" else "ALLOWED")
+        elif m == "session/new": n += 1; time.sleep(0.3 if n == 1 else 0); out({"id": i, "result": {"sessionId": "s%d" % n}})
+        elif m == "session/cancel": log("cancel " + p["sessionId"])
+        elif m == "session/prompt":
+            text = p["prompt"][-1]["text"]; log("prompt " + p["sessionId"] + " " + text.split("\n")[0])
+            threading.Thread(target=answer, args=(i, p["sessionId"], text), daemon=True).start()
+        else: out({"id": i, "result": {}})
+    """#.write(to: script, atomically: true, encoding: .utf8)
+    func lines() -> [String] { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+    func count(_ prefix: String) -> Int { lines().filter { $0.hasPrefix(prefix) }.count }
+    let python = "/usr/bin/python3"
+    @Sendable func ask(_ a: Antigravity, _ text: String) async -> String {
+        do { return try await a.ask(bin: python, [ChatMessage(.system, "S"), ChatMessage(.user, text)]) }
+        catch is CancellationError { return "stopped" } catch { return "error: \(error.localizedDescription)" }
+    }
+    let agy = Antigravity(args: [script.path, log.path], timeout: 3, idleSeconds: 0.6)
+
+    async let w1: Void = agy.warm(bin: python), w2: Void = agy.warm(bin: python)   // the wake word and your first words, together
+    _ = await (w1, w2)
+    let warm = await agy.isWarm
+    check(warm && count("start") == 1 && count("prompt") == 0, "agy: warming twice starts one process and asks nothing")
+
+    let t0 = Date()
+    async let a = ask(agy, "echo one"), b = ask(agy, "echo two"), c = ask(agy, "tool three")
+    let three = await [a, b, c]
+    check(three == ["<one>", "<two>", "<three>"] && Date().timeIntervalSince(t0) < 1.0, "agy: three at once, each gets its own answer (\(three), \(Date().timeIntervalSince(t0)))")
+    check(count("start") == 1 && count("denied") == 1 && count("ALLOWED") == 0, "agy: one process; a tool request is refused")
+
+    // Stopping one leaves the one next to it, and the process, alone.
+    let stop = Task { await ask(agy, "hang x") }
+    async let beside = ask(agy, "echo beside")
+    try await Task.sleep(nanoseconds: 150_000_000); stop.cancel()
+    let stopped = await stop.value, besideIt = await beside
+    check(stopped == "stopped" && besideIt == "<beside>" && count("start") == 1 && count("cancel") == 1, "agy: stopping one request leaves the others alone (\(stopped), \(besideIt))")
+
+    // One failing: the other finishes, and the next request gets a new process.
+    async let bad = ask(agy, "fail x"), good = ask(agy, "echo good")
+    let (badR, goodR) = await (bad, good)
+    let next = await ask(agy, "echo next")
+    check(badR.contains("quota") && goodR == "<good>" && next == "<next>" && count("start") == 2, "agy: a failure is reported once and the next starts clean (\(badR), \(goodR), \(next), \(count("start")))")
+
+    let crashed = await ask(agy, "crash x"), after = await ask(agy, "echo after")
+    check(crashed.contains("closed unexpectedly") && after == "<after>" && count("start") == 3, "agy: a crash is reported and the next request works (\(crashed), \(after))")
+
+    let hung = await ask(agy, "hang y")
+    check(hung.contains("didn't answer within"), "agy: a hang ends (\(hung))")
+
+    // A task's next step goes back to its own session, even with another request in between.
+    let first = [ChatMessage(.system, "S"), ChatMessage(.user, "echo step1")]
+    let r1 = try await agy.ask(bin: python, first)
+    _ = await ask(agy, "echo reader")
+    _ = try await agy.ask(bin: python, first + [ChatMessage(.assistant, r1), ChatMessage(.user, "echo step2")])
+    func session(_ text: String) -> Substring? { lines().last { $0.hasSuffix(" echo \(text)") }?.split(separator: " ")[1] }
+    check(session("step1") != nil && session("step1") == session("step2") && session("reader") != session("step1"), "agy: a task keeps its session while others run")
+
+    try await Task.sleep(nanoseconds: 1_000_000_000)
+    let resting = await agy.isWarm
+    check(!resting, "agy: the process ends after its idle time")
+    let missing = Antigravity(args: [], timeout: 2)
+    let none = await { do { return try await missing.ask(bin: "/nonexistent/agy", first) } catch { return "error" } }()
+    check(none == "error", "agy: a missing program is an error, not a hang")
 }
 
 // "Screen unchanged" must notice small changes, e.g. two new digits on a calculator.

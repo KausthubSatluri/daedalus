@@ -318,6 +318,7 @@ final class AppModel: ObservableObject {
     /// `recording`: feed this audio file through the same path as the microphone (Macs without a mic, tests, demos).
     func startListening(recording: URL? = nil) {
         unloadVoice?.cancel()
+        CLIModel.warm(settings.active)
         log("voice: starting (mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue))")
         let ask: (@escaping @Sendable (Bool) -> Void) -> Void = recording == nil ? Listener.requestPermission : { $0(true) }   // a recording needs no mic
         ask { ok in
@@ -460,6 +461,7 @@ final class AppModel: ObservableObject {
     /// Live transcript under the pill: drafts while you talk (shown only, never acted on), then the final words.
     func hear(_ text: String, final: Bool) {
         log(final ? "heard(\(text))" : "hearing(\(text))")
+        if !final { CLIModel.warm(settings.active) }   // it exits after a quiet minute: start it again while you're still talking
         withAnimation(Motion.quick) { heard = text }
         heardHide?.cancel()
         let w = DispatchWorkItem { [weak self] in withAnimation(Motion.menu) { self?.heard = "" } }
