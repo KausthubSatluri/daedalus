@@ -32,6 +32,12 @@ public enum AgentEvent: Sendable {
     case usage(Usage, total: Int)
     case remember(String)   // a preference the model asked to keep; the app saves it
     case step(String)       // what the model saw and did this step (for the log)
+    case phase(Phase)       // what this moment is spent on
+}
+
+/// Where a task's time goes. Every look is: screenshot, thinking, acting, then settling until the next look.
+public enum Phase: String, Sendable, CaseIterable {
+    case looking = "Looking", thinking = "Thinking", acting = "Acting", settling = "Settling"
 }
 
 /// Ends the task with a reason the user is shown and told.
@@ -100,7 +106,7 @@ public final class Agent: @unchecked Sendable {
     public var isRunning: Bool { lock.withLock { loop != nil } }
 
     /// Sends a new instruction, or steers the running task with it.
-    public func send(_ text: String) {
+    public func send(_ text: String, note: String? = nil) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if QuickCommand.isStop(t) && isRunning {   // "stop" ends the task now, without asking the model
@@ -118,7 +124,7 @@ public final class Agent: @unchecked Sendable {
         }
         input.ignoreKeysUntil = Date() + 1.5   // the keys that typed this request aren't the user taking over
         lock.withLock {
-            inbox.append(t)
+            inbox.append(note.map { "\(t) \($0)" } ?? t)
             stepTask?.cancel()   // interrupt the current step so the new words take effect now
         }
         resolveConfirm(false)
@@ -260,6 +266,7 @@ public final class Agent: @unchecked Sendable {
         You are Daedalus. You see the user's Mac in a screenshot each turn and operate it with mouse and keyboard actions, working alongside them.
         Speed matters: answer immediately without deliberating; think as little as possible.
         The user speaks; a pause can split one sentence into messages joined by " / ": read them together as one request.
+        The words come from speech recognition and are sometimes wrong, names most of all: when they make no sense for this screen, act on what the user most likely said. A [speech note: ...] gives other ways they were heard; it isn't part of their words, so never type it. Skip ums and false starts, and when they correct themselves keep only the final version, also in what you type for them. If it's unclear and one reading would quit, close, delete or send something, take the harmless reading or ask.
         Reply with ONE JSON object and nothing else, keys in this order:
         {"status":"2-4 word title of the whole task, the same every turn (e.g. Mow the lawn)","seen":"what the screenshot shows about your last actions' result, max 15 words","plan":"first turn of a multi-step task only: the steps, short, separated by ;","say":"usually empty: only a start line for a long task, an answer, a question or the final result (spoken aloud)","actions":[...],"note":"what you did this turn, max 12 words","found":"only when you read facts a later step needs (names, prices, ratings, dates, addresses): those facts, short; otherwise omit","done":true|false}
         \(coordLine)
@@ -290,8 +297,9 @@ public final class Agent: @unchecked Sendable {
         {"confirm":"question"} BEFORE sending a message or email, paying, or permanently deleting. {"remember":"fact about the user's preferences"} (only a lasting preference they state as one, never how to do a single request)
         {"handoff":"what the person should do"} when the next step needs them: signing in, typing a password, a code sent to their phone, a human-verification check, or anything you tried twice without success. You continue after they press Continue.
         How to work:
-        Browsers: for a new tab use cmd+t (or {"open":"https://..."}, which types it into a new tab), cmd+l to edit the address, cmd+w to close a tab, cmd+[ / cmd+] for back/forward. Tabs may be hidden (a collapsed sidebar or compact mode): switch with ctrl+tab or cmd+1...9 instead of looking for them, and never click the app's Dock icon or open the browser again to get a new tab. To use a window that is behind another, just click it (Daedalus brings it forward first); don't use "window" on an app just to focus it. To switch to another app, use {"open":"App name"} (it brings that app forward); don't use cmd+tab, which picks whichever app was used last and often the wrong one with two screens. A small floating browser window over the main one (a link preview) hides new tabs, which open behind it: close it first (Escape or its close button). If a new tab still isn't visible, don't open another one. If cmd+w ever fails on a game canvas or embedded player, click outside the canvas (e.g. the sidebar or address bar) or click the tab's close button.
-        Messages are the user's own words: type exactly what they dictated, as them. Never add "written by Daedalus", "sent by Daedalus", a signature or any note about yourself, even if earlier messages had one, unless this request asks for it.
+        Browsers: to go to an address use {"open":"https://..."} (a new tab in the browser in front; open another browser first if they named it), not cmd+t and typing. cmd+t is an empty new tab, cmd+l edits the address, cmd+w to close a tab, cmd+[ / cmd+] for back/forward. Tabs may be hidden (a collapsed sidebar or compact mode): switch with ctrl+tab or cmd+1...9 instead of looking for them, and never click the app's Dock icon or open the browser again to get a new tab. To use a window that is behind another, just click it (Daedalus brings it forward first); don't use "window" on an app just to focus it. To switch to another app, use {"open":"App name"} (it brings that app forward); don't use cmd+tab, which picks whichever app was used last and often the wrong one with two screens. A small floating browser window over the main one (a link preview) hides new tabs, which open behind it: close it first (Escape or its close button). If a new tab still isn't visible, don't open another one. If cmd+w ever fails on a game canvas or embedded player, click outside the canvas (e.g. the sidebar or address bar) or click the tab's close button.
+        Go straight to the result when an address can say it all, instead of filling in a page step by step: {"open":"https://www.google.com/maps/dir/?api=1&destination=Boston,+MA&travelmode=driving"} then {"wait":3} (add &origin= unless it's from here), {"open":"https://www.google.com/search?q=..."}, {"open":"https://www.youtube.com/results?search_query=..."}. For Apple's Maps app: {"open":"maps://?daddr=Boston,+MA&dirflg=d"} then {"wait":3}. A wait ends early, once what it waited for has appeared.
+        Messages are the user's own words: type what they dictated, as them, with only misheard words, ums and taken-back words put right. Never add "written by Daedalus", "sent by Daedalus", a signature or any note about yourself, even if earlier messages had one, unless this request asks for it.
         Your work vs. the user's: when asked to make something new (a note, document, event, list, folder), create a new one first (cmd+n or the app's New button) and confirm it's empty before typing; never type into, rename or rearrange the user's existing notes, documents or files unless asked.
         Closing and deleting: close or delete ONLY what the user named, nothing else; if unsure which one they mean, ask. Close tabs, windows, emails or notes ONE per step (click it or press its element, then cmd+w or delete), then look again: everything shifts after each close, so old positions now point at something else. To remove part of a text, never drag to select: click at its start, extend with shift+down / shift+end, check the highlighted selection on the next screenshot, then press backspace. If you closed or deleted the wrong thing, say so right away and undo it (cmd+z; cmd+shift+t reopens a closed tab).
         Mission Control: open it with {"open":"Mission Control"} (once; it toggles) and close it with escape. While Mission Control is open, click a window thumbnail to switch to it (or use {"open":"App name"}, which exits Mission Control first), and use {"quit":"App name"} to quit an app.
@@ -325,6 +333,7 @@ public final class Agent: @unchecked Sendable {
         // Skip while Mission Control is open: the underlying app's elements are hidden behind thumbnails and mislead the model.
         let frontPid = inMissionControl ? nil : (InputDriver.appShowing(in: elementArea) ?? InputDriver.appInFront()?.processIdentifier)
         let elementTask = inMissionControl ? nil : Task.detached { UIElements.collect(app: frontPid, area: elementArea) }
+        emit(.phase(.looking))
         let frame = try await Screen.capture(maxWidth: zoom == nil ? settings.screenshotWidth : 1600, display: chosenDisplay, region: zoom)
         // Keep the last 40 screenshots the model saw, for diagnosing "it said X wasn't there".
         Self.shotIndex += 1
@@ -398,6 +407,7 @@ public final class Agent: @unchecked Sendable {
         var shownTitle = false
         let reply: String
         emit(.step(String(format: "timing: elements %.2fs (%d), prepared %.2fs after shot", tElements, elements.count, Date().timeIntervalSince(tShot)) + " | model: \(scriptedModel == nil ? provider.logName : "scripted")"))
+        emit(.phase(.thinking))
         if let scriptedModel { reply = try await scriptedModel(messages) } else {
             var client = ChatClient(provider)
             client.maxTokens = (settings.modelSpeed == .fastest ? 600 : 1024) * (badReplies > 0 ? 2 : 1)
@@ -412,6 +422,7 @@ public final class Agent: @unchecked Sendable {
             emit(.usage(usage, total: totalTokens))
         }
         try Task.checkCancellation()
+        emit(.phase(.acting))
         if jpeg != nil { lastSentHash = frame.hash }   // only once the model has really seen it (a failed call is retried with the image)
 
         var review = Self.review(reply, width: w, height: h), actFrame = frame
@@ -454,16 +465,30 @@ public final class Agent: @unchecked Sendable {
         var failed: [String] = []
         switchedScreen = false
         knownElements = Set(elements.map(PlanAhead.key))
-        var address: String?
+        var address: String?, before: [UInt8]?
+        // A wait at the end isn't slept through: it's the longest to wait for something to change (see `Settle`).
+        var hold: Double?
         for (i, a) in review.actions.enumerated() {
             try Task.checkCancellation()
             var a = a
             if let v = a["press"], let n = nums([v]).first.map(Int.init), n >= 1, n <= elements.count { a["_label"] = elements[n - 1].label }
-            if a["type"] != nil, i > 0, let prev = Optional(review.actions[i - 1]), prev["press"] != nil || prev["click"] != nil {
-                try await Task.sleep(nanoseconds: 250_000_000)   // a field clicked a moment ago isn't focused yet: text went nowhere
+            if a["type"] != nil, i > 0, !settings.dryRun, let rest = Self.restBeforeTyping(after: review.actions[i - 1]) {
+                try await Task.sleep(nanoseconds: UInt64(rest * 1e9))
             }
             if i + 1 < review.actions.count, !settings.dryRun, review.actions[i + 1]["next"] != nil || review.actions[i + 1]["expect"] != nil { await rememberScreen(actFrame) }
-            if i == review.actions.count - 1, !settings.dryRun, Self.settles, Settle.patience(after: a) > 0 { address = await Settle.address(display: frame.displayID) }
+            if !settings.dryRun, Self.settles, scriptedModel == nil {
+                if i == review.actions.count - 1, let w = a["wait"].flatMap({ Self.nums([$0]).first }), w <= 5 {
+                    emitAction("wait up to \(w)"); hold = max(0, w)
+                    if i == 0 { before = Screen.small(jpeg: frame.jpeg) }   // it may have arrived while the model was thinking
+                    break
+                }
+                let next = i + 1 < review.actions.count ? review.actions[i + 1] : nil
+                if next == nil || (next?["wait"] != nil && i + 2 == review.actions.count), Settle.patience(after: a) > 0 || next != nil {
+                    async let was = Settle.address(display: frame.displayID)
+                    before = try? await Screen.small(display: frame.displayID)
+                    address = await was
+                }
+            }
             if let err = try await perform(a, frame: actFrame, normalized: norm) {
                 failed.append("action \(i + 1) \(Self.compactJSON(a, fallback: "")): \(err)")
                 // The rest counted on this one: "open Find My" failed, and the cmd+q after it quit Claude.
@@ -527,11 +552,13 @@ public final class Agent: @unchecked Sendable {
         if idleSteps > 0 { feedback.append("You sent no actions last step. Act now toward the goal, wait with {\"wait\":2}, or set done=true if it is complete.") }
         // Let the UI settle before the next look (see `Settle`). This replaced whole model steps spent on {"wait":2}.
         // ALTITUDE_SETTLE=0: the rule before, two captures equal in every pixel, for comparing the two.
+        if !done { emit(.phase(.settling)) }
         try await Task.sleep(nanoseconds: UInt64(settings.actionSpeed == .fast ? 80_000_000 : 120_000_000))
-        if acted && !done, settings.dryRun == false {
+        if acted || hold != nil, !done, settings.dryRun == false {
             let start = Date()
             var why = "old rule"
-            if Self.settles { why = try await Settle.wait(display: frame.displayID, from: address, patience: Settle.patience(after: failed.isEmpty ? review.actions.last : nil)) } else {
+            if Self.settles { why = try await Settle.wait(display: frame.displayID, from: address, before: before,
+                patience: Settle.patience(after: failed.isEmpty ? review.actions.last { $0["wait"] == nil } : nil), hold: failed.isEmpty ? hold : nil, alone: review.actions.count == 1) } else {
                 var last: UInt64?
                 for _ in 0..<10 {
                     guard let h = try? await Screen.capture(maxWidth: 480, display: frame.displayID).hash else { break }
@@ -675,6 +702,13 @@ public final class Agent: @unchecked Sendable {
         return false
     }
 
+    /// A field clicked a moment ago, or a tab or window just asked for, doesn't have the cursor yet: the text went nowhere, or lost its
+    /// first letters ("https://" typed right after cmd+t arrived as "tps://").
+    public static func restBeforeTyping(after a: [String: Any]) -> Double? {
+        if a["press"] != nil || a["click"] != nil { return 0.25 }
+        guard let k = (a["key"] as? String)?.lowercased().replacingOccurrences(of: " ", with: "") else { return nil }
+        return ["cmd+t", "cmd+n", "cmd+l", "cmd+f", "cmd+k", "cmd+shift+n", "cmd+o"].contains(k) ? 0.35 : nil
+    }
     static let settles = ProcessInfo.processInfo.environment["ALTITUDE_SETTLE"] != "0"
     nonisolated(unsafe) static var shotIndex = 0
     /// The value if it arrives within `seconds`, else nil (the work itself carries on and is dropped).

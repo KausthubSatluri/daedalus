@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ImageIO
 import ScreenCaptureKit
 
 /// Decides when the screen is ready for the next look, from small pictures taken every ~0.15 s after the actions.
@@ -11,17 +12,28 @@ public struct Settle: Sendable {
     /// A page that has shown up and stayed still this long is used even if something (ads, trackers) is still loading.
     static let shownFor = 1.2
     static let cap = 2.5, loadingCap = 5.0
+    /// A web app (Maps) changes its address at once and fetches the rest without saying so: the picture must have changed and
+    /// stayed still this long. Also the stillness asked for when the model said to wait.
+    static let quiet = 0.5, quietAfterAction = 0.8
+    /// The browser says it's done, but something keeps moving (a video, an advert): no longer than this.
+    static let movingAfterLoad = 1.2
 
     private var first: [UInt8]?, last: [UInt8]?
     private var lastMove = 0.0, moved = false
     /// After a click or Return in a browser: how long a still, not-loading screen isn't believed yet. Safari took over
     /// 0.6 s to begin loading an address typed in a new tab, and the look came before anything had happened.
     private let patience: Double
-    private var began: Double?
+    private var began: Double?, sawLoading = false, ended: Double?
+    /// A wait the model asked for: at most this long, less if something changes and then stays still for `still`.
+    private let hold: Double?, still: Double
     public private(set) var reason = ""
     public var why: String { reason + (began.map { String(format: ", began at %.2fs", $0) } ?? "") }
 
-    public init(patience: Double = 0) { self.patience = patience }
+    /// `before`: the screen before the last action (or as the model saw it), to tell whether anything has changed.
+    public init(patience: Double = 0, before: [UInt8]? = nil, hold: Double? = nil, alone: Bool = false) {
+        self.patience = patience; self.hold = hold; first = before
+        still = alone ? Self.quiet : Self.quietAfterAction
+    }
 
     /// Return can take a moment to start anything; a click is quicker; typing and scrolling don't go anywhere.
     public static func patience(after a: [String: Any]?) -> Double {
@@ -45,17 +57,31 @@ public struct Settle: Sendable {
     /// `arrived`: the page's address isn't the one from before the last action. True: look now.
     public mutating func ready(_ picture: [UInt8], loading: Bool?, arrived: Bool = false, at t: Double) -> Bool {
         if began == nil, loading == true || arrived { began = t }
-        guard let before = last, let start = first else { first = picture; last = picture; lastMove = t; return false }
-        let still = Self.changed(before, picture) < Self.tiny
+        if loading == true { sawLoading = true; ended = nil } else if sawLoading, ended == nil { ended = t }
+        guard let before = last else {
+            if let first, Self.changed(first, picture) > 1 { moved = true }
+            first = first ?? picture; last = picture; lastMove = t; return false
+        }
+        let start = first ?? before
+        let same = Self.changed(before, picture) < Self.tiny
         last = picture
-        if !still { lastMove = t }
+        if !same { lastMove = t }
         if !moved, Self.changed(start, picture) > 1 { moved = true }
         if loading == true {
             if moved, t - lastMove >= Self.shownFor { reason = "shown, still loading"; return true }
             if t >= Self.loadingCap { reason = "still loading"; return true }
             return false
         }
-        if still, began != nil || t >= patience { reason = loading == false ? "loaded" : "still"; return true }
+        if let hold {
+            if t >= hold { reason = "waited"; return true }
+            if moved, t - lastMove >= still { reason = "changed"; return true }
+            return false
+        }
+        if let ended, t - ended >= Self.movingAfterLoad { reason = "loaded, still moving"; return true }
+        if same, !sawLoading, began != nil, t < 2 {   // only the address changed
+            guard moved, t - lastMove >= Self.quiet else { return false }
+        }
+        if same, began != nil || t >= patience { reason = loading == false ? "loaded" : "still"; return true }
         if t >= Self.cap { reason = "still moving"; return true }
         return false
     }
@@ -72,11 +98,11 @@ public struct Settle: Sendable {
 
     /// Waits until the display is ready. Returns why it stopped waiting.
     /// `from`: the address before the last action; `patience`: see `patience(after:)`.
-    public static func wait(display: CGDirectDisplayID, from: String? = nil, patience: Double = 0) async throws -> String {
+    public static func wait(display: CGDirectDisplayID, from: String? = nil, before: [UInt8]? = nil, patience: Double = 0, hold: Double? = nil, alone: Bool = false) async throws -> String {
         let start = Date(), area = CGDisplayBounds(display)
         let pid = InputDriver.appShowing(in: area)
         let browser = pid.map(isBrowser) ?? false
-        var s = Settle(patience: browser ? patience : 0), loading: Bool?, address = from
+        var s = Settle(patience: browser ? patience : 0, before: before, hold: hold, alone: alone), loading: Bool?, address = from
         while true {
             let reading = browser ? Task.detached { let s = UIElements.toolbarState(app: pid!); return (s.loading, s.url) } : nil
             guard let picture = try? await Screen.small(display: display) else { return "no picture" }
@@ -102,13 +128,24 @@ extension Screen {
         let cfg = SCStreamConfiguration(), scale = Double(width) / Double(display.width)
         cfg.width = width; cfg.height = Int(Double(display.height) * scale); cfg.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingApplications: me, exceptingWindows: []), configuration: cfg)
-        let w = image.width, h = image.height
+        return gray(image, skip: Int((40 * scale).rounded(.up)))
+    }
+
+    /// The same from a screenshot the model was given (the whole display).
+    static func small(jpeg: Data, width: Int = 480) -> [UInt8]? {
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil), let im = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let display = CGDisplayBounds(CGMainDisplayID()), scale = Double(width) / Double(display.width)
+        return gray(im, width: width, height: Int(Double(width) * Double(im.height) / Double(im.width)), skip: Int((40 * scale).rounded(.up)))
+    }
+
+    private static func gray(_ image: CGImage, width: Int? = nil, height: Int? = nil, skip: Int) -> [UInt8] {
+        let w = width ?? image.width, h = height ?? image.height
         var gray = [UInt8](repeating: 0, count: w * h)
         gray.withUnsafeMutableBytes { b in
             CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?
                 .draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        return Array(gray.dropFirst(w * Int((40 * scale).rounded(.up))))
+        return Array(gray.dropFirst(w * skip))
     }
 }
 

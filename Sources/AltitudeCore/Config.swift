@@ -111,6 +111,7 @@ public struct Settings: Codable, Sendable {
     public var useMemory: Bool = true
     // Voice
     public var sttModel: String = ""      // "" = Recommended for this Mac (WhisperModel.recommended)
+    public var showPhases: Bool = true    // beside the orb: when it takes a screenshot, and what it spends its time on
     public var speakReplies: Bool = true  // Kokoro reads replies aloud; downloaded on first use
     public var ttsVoice: Int32 = 3        // Heart; see Kokoro.englishVoices
     public var ttsSpeed: Float = 1.15
@@ -168,7 +169,7 @@ extension Settings {
         if sttModel == "ggml-base.en-q5_1.bin" { sttModel = "" }   // the pre-1.1 default: now the Mac's recommended model
         // `speakReplies` replaces `ttsEnabled` (off by default before 1.1), so spoken replies start on for everyone.
         speakReplies = v("speakReplies", speakReplies); ttsVoice = v("ttsVoice", ttsVoice); ttsSpeed = v("ttsSpeed", ttsSpeed)
-        drawings = v("drawings", drawings)
+        drawings = v("drawings", drawings); showPhases = v("showPhases", showPhases)
         maxSteps = v("maxSteps", maxSteps); if maxSteps == 40 { maxSteps = 200 }
         screenshotWidth = v("screenshotWidth", screenshotWidth)
         if screenshotWidth == 1024 { screenshotWidth = 1512 }   // the old default

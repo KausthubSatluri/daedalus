@@ -40,6 +40,7 @@ struct GeneralSettings: View {
                 Toggle("Keep focus in Daedalus (type while it controls your apps)", isOn: $model.settings.keepFocus)
             }
             Section {
+                Toggle("Show what it's spending time on, beside the icon", isOn: $model.settings.showPhases)
                 Toggle("Remember preferences you mention", isOn: $model.settings.useMemory)
                 if model.settings.memory.isEmpty {
                     Text("Nothing yet. When you say something like “use Apple Mail for email”, Daedalus keeps it here.")

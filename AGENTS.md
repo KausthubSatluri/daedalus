@@ -97,6 +97,8 @@ tests, including similar phrases that must *not* match, and return what really h
 - Never use option+arrow: it moves windows here. Never use cmd+Q: it hit the wrong app. `{"quit":"App"}` quits by name and checks.
 - Change words with `{"select":"words"}` and typing, not by clicking small text.
 
+- Typing right after cmd+t, cmd+l or a click needs a short rest (`restBeforeTyping`), or the first letters are lost.
+
 **Being truthful**
 - A batch stops at its first failed action, and "done" is only said after the actions succeeded.
 - Opening an app checks that it came to the front; quitting checks that it's gone.
@@ -115,6 +117,8 @@ tests, including similar phrases that must *not* match, and return what really h
 - Whisper models must be freed before exit, or macOS reports "quit unexpectedly". Exit must also wait for one that another
   thread is still freeing, so `Whisper` keeps strong references to loaded models; weak ones missed that. Check with
   `.build/debug/altitude-tests quit <model file> <held | freeing:0>` (exit code 0, not 134).
+- The final text isn't better than the last live draft, and names are misheard most: `Hearing.swift` sends the model both, plus apps it sounds
+  like. Only hints: never act on a guess locally ("Go down" sounds nearly like "Go Zen").
 - The wake word runs while the name is being said, with a second pass to reject ordinary words. Recheck false wake-ups after changes.
 
 **System calls**

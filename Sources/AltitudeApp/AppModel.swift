@@ -160,7 +160,25 @@ final class AppModel: ObservableObject {
         eventLog.seekToEndOfFile(); eventLog.write(Data("\(String(format: "%.2f", Date().timeIntervalSince1970)) \(line)\n".utf8))
     }
 
+    /// What the current moment of a task is spent on; its totals stay up for a few seconds after it ends.
+    @Published var phases = PhaseClock()
+    private var phasesHide: DispatchWorkItem?
+
+    private func endPhases() {
+        guard phases.now != nil else { return }
+        phases.finish()
+        if let s = phases.summary { log("time: \(s)") }
+        phasesHide?.cancel()
+        let w = DispatchWorkItem { [weak self] in withAnimation(Motion.menu) { self?.phases = PhaseClock() } }
+        phasesHide = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+    }
+
     func handle(_ e: AgentEvent) {
+        if case .phase(let p) = e {   // not logged: "timing:" and "settled in" lines already say it
+            if working { phases.enter(p) }
+            return
+        }
         log("\(e)")
         switch e {
         case .status(let s): withAnimation(Motion.quick) { status = s }
@@ -168,6 +186,7 @@ final class AppModel: ObservableObject {
         case .display(let r): AnnotationController.shared.follow(r)
         case .say(let s): show(reply: s)
         case .working(let w):
+            if w { phasesHide?.cancel(); phases = PhaseClock() } else { endPhases() }
             withAnimation(Motion.quick) {
                 working = w
                 if w { title = nil; status = "Working" }
@@ -186,7 +205,7 @@ final class AppModel: ObservableObject {
                 if let size { replySize = min(96, max(11, size)) }
             }
         case .confirm(let q): withAnimation(Motion.quick) { confirmQuestion = q }
-        case .done, .step: break
+        case .done, .step, .phase: break
         case .error(let s): show(reply: s); withAnimation(Motion.quick) { status = "Stopped" }
         case .usage(let u, let total): sessionTokens = total; lastFirstToken = u.firstTokenSeconds
         case .remember(let r): if !settings.memory.contains(r) { settings.memory.append(r) }
@@ -220,7 +239,10 @@ final class AppModel: ObservableObject {
 
     // MARK: Commands
 
-    func send(_ text: String) {
+    private var draft = ""
+
+    /// `note`: what else the words may have been (see `Hearing`), for the model only.
+    func send(_ text: String, note: String? = nil) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if WakeWord.isDismissal(t) { dismiss(); return }
@@ -230,7 +252,7 @@ final class AppModel: ObservableObject {
             show(reply: "Getting the voice for spoken replies (130 MB). Replies are shown on screen until it's ready.")
             downloadVoice()
         }
-        agent.send(t)
+        agent.send(t, note: note)
     }
 
     func stop() {
@@ -376,7 +398,13 @@ final class AppModel: ObservableObject {
                     l.voice = self.settings.onlyMyVoice && self.voiceSetup == nil ? self.voicePrint : nil
                     l.onIgnored = { sim in Task { @MainActor in self.log(String(format: "voice: ignored audio that isn't your voice (match %.2f)", sim)) } }
                     l.onJudged = { sim, share in Task { @MainActor in self.log(String(format: "voice: match %.2f", sim) + (share.map { String(format: ", room share %.2f", $0) } ?? "")) } }
-                    l.onText = { t in Task { @MainActor in self.hear(t, final: true); self.send(t) } }
+                    l.onHearing = { d in Task { @MainActor in self.draft = d } }
+                    l.onText = { t in Task { @MainActor in
+                        self.hear(t, final: true)
+                        let note = QuickCommand.isKnown(t) ? nil : Hearing.note(t, draft: self.draft); self.draft = ""
+                        if let note { self.log("voice: \(note)") }
+                        self.send(t, note: note)
+                    } }
                     l.onPartial = { t in Task { @MainActor in self.hear(t, final: false) } }
                     l.onLevel = { v in Task { @MainActor in self.speakingLevel = v } }
                     l.onSpeaking = { s in Task { @MainActor in withAnimation(Motion.quick) { self.userSpeaking = s } } }
@@ -525,6 +553,7 @@ final class AppModel: ObservableObject {
     func demo() {
         let steps: [(Double, AgentEvent)] = [
             (0.3, .working(true)),
+            (0.5, .phase(.looking)), (0.6, .phase(.thinking)), (2.6, .phase(.acting)), (2.9, .phase(.settling)), (3.5, .phase(.looking)), (3.6, .phase(.thinking)),
             (1.0, .title("Make a title slide")),
             (1.2, .say("Opening Keynote for your title slide.")),
             (1.6, .annotate(Annotation(id: 9001, kind: .label, points: [CGPoint(x: 520, y: 330)], text: "Title goes here"))),

@@ -127,9 +127,11 @@ public enum QuickCommand: Equatable, Sendable {
     // MARK: Finding apps
 
     nonisolated(unsafe) static var installed: [(name: String, url: URL)]?
+    private static let installedLock = NSLock()
 
     /// Apps in the usual folders, by their file name ("Google Chrome").
     static func installedApps() -> [(name: String, url: URL)] {
+        installedLock.lock(); defer { installedLock.unlock() }
         if let c = installed { return c }
         let fm = FileManager.default
         var out: [(String, URL)] = []

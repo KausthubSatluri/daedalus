@@ -79,3 +79,18 @@ took 0.65 and 0.73 s to begin loading from a new tab, and one look came before t
 - Real tasks (`SWITCH=ALTITUDE_SETTLE scripts/compare-hard.sh`), final rule: release 11.2 and 9.5 s, news 12.7 s; old rule in the same session
   24.3, 16.9 and 19.1 s, but most of that gap was slow replies and missteps. The wait itself averaged 1.1 s against 1.7 s.
 - `--page-watch` and `--settle-test` (see `AltitudeApp.swift`) check another browser. Never start a second copy of Zen to test: it runs its updater.
+
+## Web apps, waits and typing (2026-12-20, after a real session)
+- A web app (Google Maps) changes its address at once and fetches the rest without saying so: an address change alone now also needs the
+  picture to have changed and stayed still for 0.5 s.
+- A `wait` at the end of a reply is the longest to wait, not a sleep: it ends once something changed and stayed still.
+- Directions and searches open by address instead of filling in the page. Text typed right after cmd+t lost its first letters: 0.35 s rest.
+- One run each, before -> after: Apple Maps drive time 31.8 -> 11.5 and 11.0 s; Maps search then Directions 53.8 -> 24.4 s. Google directions with
+  and without tolls: before 37.1 and 21.9 s, after 21.8 and 24.4 s, so no clear gain there. The waits after opening a map mostly ran their
+  full 2-3 s, so there may be more to take out.
+- The note beside the orb (`PhaseClock`) shows each screenshot and what the time goes to; the log gets a `time:` line per task.
+
+## Hearing (`Hearing.swift`)
+Silence after the words makes no difference to Parakeet (`altitude-tests trail`: 38-39 of 54 right at 0.1-1.2 s), but the same words are heard
+differently from pass to pass (12 of 54), and most misses are names. So the last draft goes to the model when it differs from the final
+text, with apps the words sound like. Turns end later after a trailing word or a long sentence, judged on a draft made after the last word.

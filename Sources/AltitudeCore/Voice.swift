@@ -211,11 +211,15 @@ public final class Listener: @unchecked Sendable {
     public private(set) var running = false
 
     /// Seconds of quiet that end a turn. Words that trail off ("and", "um", a comma) get `trailingExtra` more.
-    public static func endOfTurn(after draft: String, base: Double) -> Double { unfinished(draft) ? base + trailingExtra : base }
+    /// So does a long sentence, a little: people stop for breath in those, and they were sent off in halves.
+    public static func endOfTurn(after draft: String, base: Double) -> Double {
+        unfinished(draft) ? base + trailingExtra : draft.split(separator: " ").count >= 10 ? base + 0.4 : base
+    }
 
     static let trailing: Set<String> = ["um", "uh", "er", "erm", "hmm", "like", "and", "or", "but", "so", "then", "to", "the", "a", "an",
                                         "of", "with", "for", "in", "on", "at", "my", "your", "is", "because", "that", "which", "also",
-                                        "plus", "into", "from", "wait", "no", "actually", "i", "it's", "let's"]
+                                        "plus", "into", "from", "wait", "no", "actually", "i", "it's", "let's",
+                                        "be", "if", "when", "where", "while", "could", "would", "should", "very", "than", "as"]
     public static func unfinished(_ text: String) -> Bool {
         let t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if t.hasSuffix(",") || t.hasSuffix("...") || t.hasSuffix("…") || t.hasSuffix("-") { return true }
@@ -252,6 +256,8 @@ public final class Listener: @unchecked Sendable {
     public var onWake: (@Sendable (String) -> Void)?
     /// After waking mid-sentence: what followed the name ("Daedalus, pause the music").
     public var onRequest: (@Sendable (String) -> Void)?
+    /// The last live hearing of the words `onText` is about to deliver.
+    public var onHearing: (@Sendable (String) -> Void)?
     private var justWoken = false
     private var calledAt = 0
     /// A turn dropped because it wasn't your voice (similarity), for the log.
@@ -358,12 +364,13 @@ public final class Listener: @unchecked Sendable {
         }
         // Apple's recognizer has been transcribing all along: collecting its text takes ~0.1 s.
         var text = live?.finish(timeout: 1.5) ?? ""
+        let draft = lastDraft
         reset()
         onSpeaking?(false)
         guard audio.count > 16000 * 3 / 10 else { return }
         if text.isEmpty { text = parakeet?.transcribe(audio) ?? whisper.transcribe(audio) }   // no live recognizer, or it heard nothing
         if let unsure, !QuickCommand.isKnown(text) { onIgnored?(unsure); return }
-        if !text.isEmpty { onText?(text) }
+        if !text.isEmpty { onHearing?(draft); onText?(text) }
     }
 
     /// A mic buffer as 16 kHz mono.
@@ -420,9 +427,11 @@ public final class Listener: @unchecked Sendable {
             if checkVoice() { return }
             if Double(quietSamples) / 16000 >= Self.endOfTurn(after: lastDraft, base: silence) || segment.count > Self.maxTurn { endTurn() }
             // First draft after 1.2 s: shorter clips make Whisper repeat itself ("open my, open my").
-            else if live == nil, onWake == nil, !partialBusy, segment.count >= 19200, segment.count - partialAt >= 16000 * 7 / 10 {
+            else if live == nil, onWake == nil, !partialBusy, segment.count >= 19200,
+                    segment.count - partialAt >= 16000 * 7 / 10 || (quietSamples >= 4000 && partialAt < segment.count - quietSamples) {
                 // Live transcript: re-read the turn so far off the capture queue; a stale result is dropped. It also
-                // tells the end-of-turn check whether your words so far trail off.
+                // tells the end-of-turn check whether your words so far trail off. So there's always one just after you stop:
+                // an older one missed the last word ("some slowdowns in").
                 partialBusy = true; partialAt = segment.count
                 let audio = segment, id = utterance
                 partialQueue.async {

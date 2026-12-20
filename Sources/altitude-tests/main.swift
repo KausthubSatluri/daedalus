@@ -121,6 +121,67 @@ if CommandLine.arguments.dropFirst().first == "settle", CommandLine.arguments.co
     exit(0)
 }
 
+// `altitude-tests trail <folder>`: how the silence kept after the words changes what Parakeet hears. NN_voice.wav with NN.txt.
+if CommandLine.arguments.dropFirst().first == "trail", CommandLine.arguments.count >= 3 {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2]), p = try Parakeet()
+    func norm(_ t: String) -> String { t.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " } }
+    let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "wav" }.sorted { $0.path < $1.path }
+    let trails = [0.1, 0.3, 0.5, 0.8, 1.2]
+    var right = [Int](repeating: 0, count: trails.count), differs = 0
+    for f in files {
+        let want = try String(contentsOf: dir.appendingPathComponent(String(f.lastPathComponent.prefix(2)) + ".txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        var x = try readWAV(f.path)
+        while let l = x.last, abs(l) < 0.005 { x.removeLast() }
+        while let a = x.first, abs(a) < 0.005 { x.removeFirst() }
+        var g = SystemRandomNumberGenerator(); let hiss = { Float.random(in: -0.004...0.004, using: &g) }
+        let heard = trails.map { t in p.transcribe(((0..<8000).map { _ in Float(0) } + x.map { $0 * 0.25 } + [Float](repeating: 0, count: Int(t * 16000))).map { $0 + hiss() }) }
+        for (i, h) in heard.enumerated() where norm(h) == norm(want) { right[i] += 1 }
+        if Set(heard.map(norm)).count > 1 { differs += 1 }
+        if heard.contains(where: { norm($0) != norm(want) }) { print(f.lastPathComponent, "|", want, "|", heard.joined(separator: " / ")) }
+    }
+    print("right, by seconds of silence after the words:", zip(trails, right).map { "\($0): \($1)/\(files.count)" }.joined(separator: "  "), "| heard differently depending on it:", differs)
+    exit(0)
+}
+
+// `altitude-tests notes <file>`: lines of "final text<tab>last draft": the speech note each would get, with the apps on this Mac.
+if CommandLine.arguments.dropFirst().first == "notes", CommandLine.arguments.count >= 3 {
+    for l in try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8).split(separator: "\n") {
+        let p = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init), t = Date()
+        let n = Hearing.note(p[0], draft: p.count > 1 ? p[1] : "")
+        print(String(format: "%.0f ms  ", Date().timeIntervalSince(t) * 1000) + p[0].prefix(70) + (n.map { "\n        \($0)" } ?? ""))
+    }
+    exit(0)
+}
+
+// `altitude-tests meant <file>`: lines of "final text<tab>last draft", asked of the real model with the real prompt and this screen, with
+// and without the speech note. Prints the first actions it would take; nothing is carried out.
+if CommandLine.arguments.dropFirst().first == "meant", CommandLine.arguments.count >= 3 {
+    let cfg = Settings.load().active
+    @Sendable func first(_ text: String, _ note: String?) async -> String {
+        final class Box: @unchecked Sendable { var reply = "no reply" }
+        let box = Box()
+        var s = Settings.load(); s.dryRun = true; s.useMemory = false
+        let agent = Agent(settings: s)
+        agent.scriptedModel = { messages in
+            if let r = try? await ChatClient(cfg).stream(messages, onDelta: { _ in }).0 { box.reply = r }
+            return #"{"status":"x","seen":"","actions":[],"note":"","done":true}"#   // whatever it wanted, do nothing
+        }
+        agent.send(text, note: note)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        while agent.isRunning { try? await Task.sleep(nanoseconds: 50_000_000) }
+        let o = Agent.review(box.reply, width: 1000, height: 1000)
+        let acts = (try? JSONSerialization.data(withJSONObject: o.actions, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return "\(acts.prefix(230)) \((o.object["say"] as? String).map { "| say: \($0.prefix(110))" } ?? "")"
+    }
+    for l in try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8).split(separator: "\n") {
+        let p = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init), note = Hearing.note(p[0], draft: p.count > 1 ? p[1] : "")
+        async let plain = first(p[0], nil), noted = note == nil ? "(no note)" : first(p[0], note)
+        print("\(p[0])  \(note ?? "")\n   without: \(await plain)\n   with:    \(await noted)")
+    }
+    await Antigravity.shared.drain()
+    exit(0)
+}
+
 // `altitude-tests cli-shot <n> <provider> <model> [shot.jpg]`: n-step ContextWindow + screenshot benchmark via ChatClient.
 if CommandLine.arguments.dropFirst().first == "cli-shot" {
     let args = Array(CommandLine.arguments.dropFirst(2))
@@ -673,13 +734,47 @@ do {
     check(none == "error", "agy: a missing program is an error, not a hang")
 }
 
+check(Agent.restBeforeTyping(after: ["key": "cmd+t"]) == 0.35 && Agent.restBeforeTyping(after: ["press": 4]) == 0.25 && Agent.restBeforeTyping(after: ["key": "tab"]) == nil
+      && Agent.restBeforeTyping(after: ["type": "x"]) == nil, "typing: waits for the cursor after a click or a new tab, not otherwise")
+// Several reads of the screen at once (a slow one is left running while the next step starts).
+DispatchQueue.concurrentPerform(iterations: 64) { i in _ = UIElements.pageLoading(app: pid_t(900_000 + i)); _ = UIElements.collect(app: pid_t(900_000 + i), area: .zero, budget: 0.01) }
+check(true, "elements: many reads at once don't crash")
+
+// The note beside the orb: where a task's time went.
+do {
+    var c = PhaseClock(); let t = Date()
+    check(c.summary == nil, "phases: nothing to show before a look")
+    for (p, at) in [(Phase.looking, 0.0), (.thinking, 0.1), (.acting, 2.6), (.settling, 2.9), (.looking, 3.9), (.thinking, 4.0)] { c.enter(p, at: t + at) }
+    check(c.now == .thinking && c.looks == 2 && c.lookedAt == t + 3.9, "phases: what it's on now")
+    c.finish(at: t + 6); c.finish(at: t + 9)
+    check(c.now == nil && c.summary == "Thinking 4.5s · Settling 1.0s · 2 looks", "phases: the totals (\(c.summary ?? ""))")
+}
+
+// Other hearings of the same words, for the model. The mishearings are ones that really happened.
+do {
+    let apps = ["Photos", "Zen", "Antigravity", "Messages", "Maps", "Claude", "Ghostty", "Safari", "Mail", "Notes", "Music", "Calendar", "Google Chrome"]
+    func note(_ t: String, _ d: String = "") -> String { Hearing.note(t, draft: d, names: apps) ?? "" }
+    check(note("Goes then.", "Go Zen.").contains("Go Zen") && note("Goes then.", "Go Zen.").contains("app Zen"), "hearing: go to Zen (\(note("Goes then.", "Go Zen.")))")
+    check(note("Opens up.", "Opens up.").contains("app Zen"), "hearing: open Zen (\(note("Opens up.")))")
+    check(note("Put it into gravity.", "Put it into gravity.").contains("Antigravity"), "hearing: Antigravity (\(note("Put it into gravity.")))")
+    check(note("Click on Depend Person.", "Click on the pinned person.").contains("pinned person"), "hearing: a better draft goes along")
+    check(note("Please move the gosty window to the left side of my screen.").contains("Ghostty"), "hearing: a name inside a sentence")
+    for t in ["Close this tab.", "Scroll up.", "Scroll down a bit.", "What about for non-Gemini models?", "Check my usage.", "Open Safari.", "Go back to Claude.", "Make an all-day event of painting the fence on March 3rd.",
+              "Look into those based on the logs.", "Click on the second message.", "Okay, looks good. Send it.", "Close Maps.", "Play some music.", "How many videos of his are there?"] {
+        check(note(t, String(t.dropLast())) == "", "hearing: nothing to doubt in \(t) (\(note(t, String(t.dropLast()))))")
+    }
+    check(note("Can you go to maps and see how long it takes?", "Can you go to") == "", "hearing: an early draft isn't another hearing")
+    check(Listener.endOfTurn(after: "Also note some slowdowns where", base: 0.8) == 2 && Listener.endOfTurn(after: "All actions, when correctly understood, were done correctly and efficiently.", base: 0.8) > 1.1
+          && Listener.endOfTurn(after: "Close this tab.", base: 0.8) == 0.8, "hearing: how long a pause ends a turn")
+}
+
 // Waiting before a look: stills, loading pages, and small flickers.
 do {
     let page = [UInt8](repeating: 40, count: 10_000), other = [UInt8](repeating: 200, count: 10_000)
     func flicker(_ n: Int) -> [UInt8] { var p = page; for i in 0..<n { p[i] = 255 }; return p }
     /// Feeds one picture every 0.2 s; the time it would look, and why.
-    func looks(patience: Double = 0, arrivedAt: Double = 99, _ frames: (Int) -> ([UInt8], Bool?)) -> (Double, String) {
-        var s = Settle(patience: patience)
+    func looks(patience: Double = 0, arrivedAt: Double = 99, before: [UInt8]? = nil, hold: Double? = nil, alone: Bool = false, _ frames: (Int) -> ([UInt8], Bool?)) -> (Double, String) {
+        var s = Settle(patience: patience, before: before, hold: hold, alone: alone)
         for i in 0..<60 { let t = Double(i) * 0.2, f = frames(i); if s.ready(f.0, loading: f.1, arrived: t >= arrivedAt, at: t) { return (t, s.reason) } }
         return (99, "never")
     }
@@ -694,7 +789,15 @@ do {
     let late = looks(patience: 1.2) { i in (i < 10 ? page : other, i >= 4 && i < 11) }
     check(late.0 >= 2.2 && late.0 < 2.6 && late.1 == "loaded", "settle: waits for a page that's slow to even start (\(late))")
     check(looks(patience: 0.8) { _ in (page, false) }.0 == 0.8, "settle: a click that goes nowhere costs little")
-    check(looks(patience: 1.2, arrivedAt: 0.2) { _ in (page, false) }.0 == 0.2, "settle: a page that has already arrived isn't waited for")
+    check(looks(patience: 1.2, arrivedAt: 0.2, before: other) { _ in (page, false) }.0 <= 0.61, "settle: a page that has already arrived isn't waited for")
+    // Google Maps: the address changes at once, the results come 1 s later, and it never says it's loading.
+    let maps = looks(patience: 1.2, arrivedAt: 0.2, before: page) { i in (i < 5 ? page : other, false) }
+    check(maps.0 >= 1.4 && maps.0 < 1.9, "settle: a web app's new address alone isn't its results (\(maps))")
+    check(looks { i in (i % 2 == 0 ? page : other, i < 3) }.0 < 2, "settle: a video on a loaded page doesn't use up the whole wait")
+    check(looks(before: other, hold: 2, alone: true) { _ in (page, false) }.0 <= 0.61, "settle: a wait ends at once if it arrived while the model was thinking")
+    let asked = looks(before: page, hold: 3) { i in (i < 4 ? page : other, nil) }
+    check(asked.0 > 1.4 && asked.0 < 2, "settle: a wait ends soon after the change (\(asked))")
+    check(looks(before: page, hold: 2) { _ in (page, nil) } == (2, "waited"), "settle: a wait for nothing lasts as long as asked")
     check(Settle.patience(after: ["key": "Return"]) == 1.2 && Settle.patience(after: ["press": 3]) == 0.8 && Settle.patience(after: ["type": "x"]) == 0 && Settle.patience(after: nil) == 0, "settle: patience fits the action")
     let ads = looks { i in (i < 3 ? page : other, true) }
     check(ads.0 > 1.7 && ads.0 < 2.1 && ads.1 == "shown, still loading", "settle: a page that's showing is used though something keeps loading (\(ads))")

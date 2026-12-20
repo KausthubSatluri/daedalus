@@ -146,7 +146,13 @@ struct OverlayView: View {
     var body: some View {
         VStack(spacing: 10) {
             VStack(spacing: -9) {   // the orb overlaps the pill's top edge
-                orb.zIndex(1)
+                // The same room on both sides, so the orb stays over the middle of the pill.
+                HStack(spacing: 4) {
+                    if showsPhase { PhaseNote(clock: model.phases).hidden() }
+                    orb
+                    if showsPhase { PhaseNote(clock: model.phases) }
+                }
+                .zIndex(1)
                 pill
             }
             if !model.heard.isEmpty {
@@ -164,6 +170,8 @@ struct OverlayView: View {
         .onAppear { controller.focusField = { withAnimation(Motion.menu) { typing = true } } }
         .onChange(of: fieldFocused) { _, f in if !f && draft.isEmpty { withAnimation(Motion.menu) { typing = false } } }
     }
+
+    var showsPhase: Bool { model.settings.showPhases && model.phases.looks > 0 }
 
     var orb: some View {
         ZStack(alignment: .topLeading) {
@@ -229,6 +237,33 @@ struct OverlayView: View {
         .animation(Motion.menu, value: model.working)
         .animation(Motion.quick, value: pillText)
         .onTapGesture { controller.focusTyping() }
+    }
+}
+
+/// Beside the orb: a camera that lights up the moment a screenshot is taken, with how many so far, and what the time since is going
+/// to (thinking, acting, settling). Daedalus leaves its own windows out of its screenshots, so this never disturbs a task.
+struct PhaseNote: View {
+    let clock: PhaseClock
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { t in
+            HStack(spacing: 4) {
+                let flash = clock.lookedAt.map { t.date.timeIntervalSince($0) < 0.6 } ?? false
+                if clock.now != nil {
+                    Image(systemName: flash ? "camera.fill" : "camera").foregroundStyle(flash ? Color.orange : Palette.secondary)
+                    Text("\(clock.looks)").foregroundStyle(flash ? Color.orange : Palette.secondary)
+                    Text(clock.now == .looking ? "Looking" : String(format: "%@ %.1fs", clock.now!.rawValue, max(0, t.date.timeIntervalSince(clock.since))))
+                        .foregroundStyle(Palette.text).frame(width: 78, alignment: .leading)
+                } else if let s = clock.summary {
+                    Text(s).foregroundStyle(Palette.text)
+                }
+            }
+            .font(.system(size: 10.5, weight: .medium)).monospacedDigit().lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 8).frame(height: 20)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().strokeBorder(Palette.hairline))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

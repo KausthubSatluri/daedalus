@@ -133,7 +133,7 @@ public enum UIElements {
     static func enableWebAccessibility(_ app: AXUIElement) {
         // Once per app: setting it again on every step may make the browser rebuild its tree (slow lists).
         var pid: pid_t = 0; AXUIElementGetPid(app, &pid)
-        if enabled.contains(pid) { return }; enabled.insert(pid)
+        guard ownersLock.withLock({ enabled.insert(pid).inserted }) else { return }   // two reads at once crashed it
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     }
