@@ -8,6 +8,7 @@ public struct UIElement: Sendable {
     public let label: String
     public let frame: CGRect     // global top-left points
     public var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+    public init(role: String, label: String, frame: CGRect) { self.role = role; self.label = label; self.frame = frame }
 }
 
 public enum UIElements {

@@ -543,6 +543,25 @@ do {
     check(Agent.problem(["hold": [0.8]], width: 100, height: 100) != nil, "problem rejects missing hold keys")
 }
 
+// Plan-ahead: which control a name means, and what is never pressed unseen.
+do {
+    func el(_ role: String, _ label: String, _ x: Double, _ y: Double) -> UIElement { UIElement(role: role, label: label, frame: CGRect(x: x, y: y, width: 60, height: 20)) }
+    func found(_ p: PlanAhead.Pick) -> CGFloat? { if case .one(let e, _) = p { return e.frame.minX } else { return nil } }
+    let old = [el("button", "Right", 0, 0), el("button", "Save As…", 0, 100)]
+    let known = Set(old.map(PlanAhead.key))
+    check(found(PlanAhead.pick("right", in: old + [el("button", "Right", 300, 0)], known: known)) == 300, "next: what just appeared wins over what was there")
+    check(found(PlanAhead.pick("Save as...", in: old, known: known)) == 0, "next: case and dots don't matter")
+    check(found(PlanAhead.pick("Right", in: [el("button", "Right", 300, 0), el("button", "Right", 500, 0)], known: [])) == nil, "next: two matches are never guessed between")
+    check(found(PlanAhead.pick("Copyright", in: old, known: known)) == nil && found(PlanAhead.pick("Left", in: old, known: known)) == nil, "next: no match stays no match")
+    check(found(PlanAhead.pick("Open", in: [el("button", "Open", 10, 0), el("text", "Open", 12, 2)], known: [])) == 10, "next: a button and its own text are one")
+    check(found(PlanAhead.pick("Search", in: [el("field", "Search = \"cats\"", 10, 0)], known: [])) == 10, "next: a field is found by name, whatever it holds")
+    check(["Send", "Delete Note", "Move to Trash", "Empty Trash…", "Buy Now", "Don't Save", "Replace"].allSatisfy(PlanAhead.mustLookFirst), "unseen: buttons with consequences need a look")
+    check(!["Right", "New Folder", "Sender", "Save", "Move & Resize", "Postpone"].contains(where: PlanAhead.mustLookFirst), "unseen: ordinary buttons don't")
+    check(Agent.problem(["menu": ["Window", "Zoom"]], width: 100, height: 100) == nil && Agent.problem(["menu": ["Window"]], width: 100, height: 100) != nil && Agent.problem(["menu": "Window"], width: 100, height: 100) != nil, "menu needs a path")
+    check(Agent.problem(["next": "OK"], width: 100, height: 100) == nil && Agent.problem(["next": ""], width: 100, height: 100) != nil && Agent.problem(["expect": 3], width: 100, height: 100) != nil, "next and expect need words")
+    check(Agent.isDestructive(["menu": ["File", "Close Window"]]) && Agent.isDestructive(["next": "Close"]) && !Agent.isDestructive(["menu": ["Window", "Zoom"]]), "closing through a menu ends the batch")
+}
+
 // Agent loop replays: scripted model replies through the real loop (real screenshots, input in dry-run mode).
 final class Script: @unchecked Sendable {
     let replies: [String]; var prompts: [String] = []; let lock = NSLock()

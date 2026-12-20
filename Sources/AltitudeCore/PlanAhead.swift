@@ -1,0 +1,142 @@
+import AppKit
+import ApplicationServices
+
+/// Plan-ahead: the model names controls it expects to see after its first action, and Daedalus finds each one on screen itself
+/// (a few hundredths of a second) instead of asking the model to look again (2-3 s). Anything that doesn't match stops the batch.
+public enum PlanAhead {
+    /// `ALTITUDE_PLAN_AHEAD=0` gives the old prompt, for timing one against the other with the same build.
+    public static let on = ProcessInfo.processInfo.environment["ALTITUDE_PLAN_AHEAD"] != "0"
+
+    static let prompt = """
+
+        {"menu":["Window","Move & Resize","Right"]} picks an item from the front app's menu bar by its names, without opening it: exact and instant, so always prefer it to clicking through menus. If a name is wrong you get the real ones back.
+        {"next":"Label"} clicks a button, link, field or tab that is NOT on screen yet but will be after your previous action: Daedalus waits for it to appear, then clicks it. Use its exact visible name. {"expect":"words"} waits until a control, text or window title with those words is on screen, without clicking.
+        """
+    static let rule = """
+        2. Plan ahead: every look at the screen costs the user 2-3 seconds, so when you know the app, send the whole sequence in one reply. Link the parts with "menu", "next" and "expect": each is checked on the real screen, and if one doesn't match, the rest is not run and you get a new screenshot. Example: {"key":"cmd+n"},{"expect":"Untitled"},{"type":"Hello"}. After the screen changes never use "press" numbers or x,y from this screenshot. Stop and look only when you must read something, choose between results, don't know the names, or are about to close, delete, send or pay. With done=true, end on an "expect" if the result could fail.
+        """
+
+    static func norm(_ s: String) -> String {
+        var t = s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
+        if let r = t.range(of: " = \"") { t = String(t[..<r.lowerBound]) }   // fields are listed as: name = "value"
+        return t.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Buttons with consequences are never pressed unseen: the model must look at the screen first.
+    public static func mustLookFirst(_ label: String) -> Bool {
+        let words = Set(norm(label).split { !$0.isLetter }.map(String.init))
+        return !words.isDisjoint(with: ["send", "pay", "buy", "purchase", "checkout", "submit", "post", "publish", "delete", "erase", "trash",
+                                        "discard", "remove", "reset", "uninstall", "overwrite", "replace"])
+            || ["sign out", "log out", "place order", "don't save", "don’t save", "shut down", "restart"].contains { norm(label).contains($0) }
+    }
+
+    public static func key(_ e: UIElement) -> String { "\(e.role)|\(norm(e.label))|\(Int(e.frame.midX / 8))|\(Int(e.frame.midY / 8))" }
+
+    public enum Pick { case none, several(Int), one(UIElement, new: Bool) }
+
+    /// The one control with this name. What appeared since the last action wins over what was already there ("Right" in a new popover).
+    public static func pick(_ label: String, in now: [UIElement], known: Set<String>) -> Pick {
+        let want = norm(label)
+        guard !want.isEmpty else { return .none }
+        var hits = now.filter { norm($0.label) == want }
+        if hits.isEmpty, want.count >= 4 { hits = now.filter { norm($0.label).hasPrefix(want) } }
+        guard !hits.isEmpty else { return .none }
+        let fresh = hits.filter { !known.contains(key($0)) }
+        if !fresh.isEmpty { hits = fresh }
+        let controls = hits.filter { $0.role != "text" }   // a button and the text inside it
+        if !controls.isEmpty { hits = controls }
+        var distinct: [UIElement] = []
+        for e in hits where !distinct.contains(where: { $0.frame.insetBy(dx: -3, dy: -3).contains(e.center) || e.frame.insetBy(dx: -3, dy: -3).contains($0.center) }) { distinct.append(e) }
+        return distinct.count == 1 ? .one(distinct[0], new: !fresh.isEmpty) : .several(distinct.count)
+    }
+
+    static func windowTitles(_ pid: pid_t) -> [String] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        return ((UIElements.attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).compactMap { UIElements.attr($0, kAXTitleAttribute) as? String }
+    }
+
+    /// Picks a menu item by its path of names. Returns why not, or nil once it's pressed.
+    static func menu(_ path: [String], app pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let bar = UIElements.attr(app, kAXMenuBarAttribute) else { return "this app has no menu bar that can be read: click it instead" }
+        var level = bar as! AXUIElement, shown = "the menu bar"
+        for (i, name) in path.enumerated() {
+            AXUIElementSetMessagingTimeout(level, 0.5)
+            var items: [(AXUIElement, String)] = []
+            for c in (UIElements.attr(level, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                AXUIElementSetMessagingTimeout(c, 0.5)
+                if let t = UIElements.attr(c, kAXTitleAttribute) as? String, !t.isEmpty { items.append((c, t)) }
+            }
+            let hits = items.filter { norm($0.1) == norm(name) }
+            guard hits.count == 1 else {
+                return (hits.isEmpty ? "no \"\(name)\" in \(shown)" : "\(hits.count) items are called \"\(name)\" in \(shown)") + ". It has: " + items.prefix(40).map(\.1).joined(separator: ", ")
+            }
+            let item = hits[0].0
+            if i == path.count - 1 {
+                if (UIElements.attr(item, kAXEnabledAttribute) as? Bool) == false { return "\"\(name)\" is greyed out right now" }
+                let r = AXUIElementPerformAction(item, kAXPressAction as CFString)
+                // Some items (a dialog, a full-screen change) keep the app busy past the reply: the press still went through.
+                return r == .success || r == .cannotComplete ? nil : "\"\(name)\" couldn't be pressed (\(r.rawValue))"
+            }
+            guard let sub = ((UIElements.attr(item, kAXChildrenAttribute) as? [AXUIElement]) ?? []).first else { return "\"\(name)\" has no submenu" }
+            level = sub; shown = "\"\(name)\""
+        }
+        return "menu needs names"
+    }
+}
+
+extension Agent {
+    /// What's on the working screen now, read without the model.
+    private func look(_ frame: Frame) async -> (elements: [UIElement], titles: [String]) {
+        let area = CGDisplayBounds(chosenDisplay ?? frame.displayID)
+        return await Task.detached {
+            guard let pid = InputDriver.appShowing(in: area) ?? InputDriver.appInFront()?.processIdentifier else { return ([], []) }
+            return (UIElements.collect(app: pid, area: area, maxCount: 200), PlanAhead.windowTitles(pid))
+        }.value
+    }
+
+    /// {"next":"Label"}: waits for that control, then clicks it. Returns why not, or nil.
+    func pressNext(_ label: String, frame: Frame, timeout: Double = 4) async throws -> String? {
+        if PlanAhead.mustLookFirst(label) { return "\"\(label)\" has consequences, so it isn't pressed unseen: look at this screenshot, then press it if it's right" }
+        let start = Date()
+        var last: UIElement?, several = 0
+        while Date().timeIntervalSince(start) < timeout {
+            let now = await look(frame).elements
+            try Task.checkCancellation()
+            switch PlanAhead.pick(label, in: now, known: knownElements) {
+            case .one(let e, let new):
+                // Twice in the same place: a menu or sheet still sliding in would be missed. One that was there all along
+                // gets longer, in case the screen it belongs to is about to go.
+                if let l = last, abs(l.center.x - e.center.x) < 2, abs(l.center.y - e.center.y) < 2, new || Date().timeIntervalSince(start) > 0.5,
+                   UIElements.isReachable(e) {
+                    emitAction(String(format: "next %@ %@ (found in %.2fs)", e.role, String(e.label.prefix(30)), Date().timeIntervalSince(start)))
+                    await input.click(e.center)
+                    knownElements = Set(now.map(PlanAhead.key))
+                    return nil
+                }
+                last = e; several = 0
+            case .several(let n): several = n; last = nil
+            case .none: several = 0; last = nil
+            }
+            try await Task.sleep(nanoseconds: 60_000_000)
+        }
+        return several > 0 ? "\(several) things are called \"\(label)\": press the right one" : "\"\(label)\" didn't appear within \(Int(timeout)) s"
+    }
+
+    /// {"expect":"words"}: waits until they're on screen. Returns why not, or nil.
+    func expect(_ words: String, frame: Frame, timeout: Double = 4) async throws -> String? {
+        let want = PlanAhead.norm(words), start = Date()
+        while Date().timeIntervalSince(start) < timeout {
+            let now = await look(frame)
+            try Task.checkCancellation()
+            if now.titles.contains(where: { PlanAhead.norm($0).contains(want) }) || now.elements.contains(where: { $0.label.lowercased().contains(want) }) {
+                emitAction(String(format: "expect \"%@\" (seen in %.2fs)", String(words.prefix(30)), Date().timeIntervalSince(start)))
+                return nil
+            }
+            try await Task.sleep(nanoseconds: 60_000_000)
+        }
+        return "\"\(words)\" didn't appear within \(Int(timeout)) s"
+    }
+}

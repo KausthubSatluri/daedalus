@@ -75,6 +75,9 @@ The app was renamed, but these keep the old name on purpose:
    without the model.
 4. Anything else goes to `Agent.swift`: screenshot + list of on-screen elements -> model -> JSON actions -> repeat. The system
    prompt and every action live there.
+   `PlanAhead.swift` lets one reply hold a whole sequence (`menu`, `next`, `expect`): each is checked on screen without the
+   model, and a mismatch stops the batch. Controls with consequences (send, delete, buy) are never pressed unseen.
+   `scripts/compare-plan.sh` times it against the old prompt (`ALTITUDE_PLAN_AHEAD=0`).
 5. `Input.swift` does mouse, keys and windows; `UIElements.swift` reads elements through Accessibility; `Screen.swift` captures.
 6. `CLIModels.swift` keeps a `claude` process warm. The user runs the Claude Code CLI with Opus at low effort, by choice: don't
    switch the model or provider unless asked.
