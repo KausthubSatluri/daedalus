@@ -103,17 +103,27 @@ public final class Parakeet: @unchecked Sendable {
     }
 
     /// 16 kHz mono float samples in, text out.
-    public func transcribe(_ samples: [Float]) -> String {
-        guard !samples.isEmpty else { return "" }
+    public func transcribe(_ samples: [Float]) -> String { hear(samples).text }
+
+    /// The text, and the sample at which its last word ends (nil: no words, or the model didn't say).
+    public func hear(_ samples: [Float]) -> (text: String, wordsEnd: Int?) {
+        guard !samples.isEmpty else { return ("", nil) }
         lock.lock(); defer { lock.unlock() }
-        guard let stream = SherpaOnnxCreateOfflineStream(recognizer) else { return "" }
+        guard let stream = SherpaOnnxCreateOfflineStream(recognizer) else { return ("", nil) }
         defer { SherpaOnnxDestroyOfflineStream(stream) }
         samples.withUnsafeBufferPointer { SherpaOnnxAcceptWaveformOffline(stream, 16000, $0.baseAddress, Int32($0.count)) }
         SherpaOnnxDecodeOfflineStream(recognizer, stream)
-        guard let result = SherpaOnnxGetOfflineStreamResult(stream) else { return "" }
+        guard let result = SherpaOnnxGetOfflineStreamResult(stream) else { return ("", nil) }
         defer { SherpaOnnxDestroyOfflineRecognizerResult(result) }
-        guard let cText = result.pointee.text else { return "" }
-        return Whisper.clean(String(cString: cText))
+        guard let cText = result.pointee.text else { return ("", nil) }
+        let text = Whisper.clean(String(cString: cText)), n = Int(result.pointee.count)
+        guard !text.isEmpty, n > 0, let at = result.pointee.timestamps else { return (text, nil) }
+        // The final "." or "?" is placed in the silence after the words: go by the last token with a letter or digit in it.
+        var last = n - 1
+        if let tokens = result.pointee.tokens_arr {
+            while last > 0, let t = tokens[last], !String(cString: t).contains(where: { $0.isLetter || $0.isNumber }) { last -= 1 }
+        }
+        return (text, Int((Double(at[last]) + 0.2) * 16000))   // a token's time is when it starts
     }
 
     /// Downloads and unpacks the model into `defaultDir` (moved into place only when complete).

@@ -102,3 +102,10 @@ a new page (`Settle.arrived`); shortcuts in a browser now settle in 0.4-0.7 s.
 
 One speech model for requests: Parakeet loads when the name is heard (0.8 s), and words finished before then wait for it (`ParakeetLoad`);
 Whisper only hears the name, or steps in if it can't load. Keeping it loaded while asleep took about 1.5 GB more (footprint 406 MB -> 1.8-2.0 GB).
+
+### Sentences cut off mid-way
+A turn ended after 0.8 s below a loudness threshold, and the threshold's noise floor rose with every soft word, so the softer end of a sentence was
+"silence". Log sign: the next piece finishes about 1 s after the one before, so it was spoken during the "pause". `altitude-tests turns` (24 made-up
+sentences, the second half softer in two of three): 12-13 lost words before, 0 after. Now the pause is measured from the last word Parakeet hears
+(`stillTalking`, `wordsOver`), the floor can't rise during a turn, and a final pass that hears nothing falls back on the draft. Measured alone, a
+request goes out 0.93 s after the last word (0.55 s before, when soft endings already counted as the pause).

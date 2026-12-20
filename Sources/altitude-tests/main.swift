@@ -412,6 +412,48 @@ func sceneTest() throws {
     }
     Thread.sleep(forTimeInterval: 0.5)
 }
+// `altitude-tests turns <whisper model> <folder>`: NN_voice.wav, spoken without a real pause, at normal level and with the second half softer, over
+// room noise, fed at the speed of a microphone. Each should come out as one turn with all its words. Prints the ones that don't.
+if CommandLine.arguments.dropFirst().first == "turns", CommandLine.arguments.count >= 4 {
+    let w = try Whisper(model: URL(fileURLWithPath: CommandLine.arguments[2])), p = try Parakeet(), dir = URL(fileURLWithPath: CommandLine.arguments[3])
+    let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "wav" }.sorted { $0.path < $1.path }
+    final class Out: @unchecked Sendable { let lock = NSLock(); var turns: [String] = []; var at: [Date] = [] }
+    func words(_ t: String) -> Int { t.split(separator: " ").count }
+    let results = files.flatMap { f in (ProcessInfo.processInfo.environment["FAN"] == "1" ? [(1, 0.04)] : [(1, 0.003), (0.25, 0.003), (0.12, 0.002)]).map { (f, Float($0.0), Float($0.1)) } }   // FAN: a loud fan starts during the sentence
+    var split = 0, lost = 0, late: [Double] = []
+    let lock = NSLock()
+    let side = Int(ProcessInfo.processInfo.environment["AT_ONCE"] ?? "") ?? 6   // they share one speech model: 1 for true delays
+    for batch in stride(from: 0, to: results.count, by: side) {   // in real time, side by side
+        DispatchQueue.concurrentPerform(iterations: min(side, results.count - batch)) { k in
+            let (f, soft, hiss) = results[batch + k]
+            guard var x = try? readWAV(f.path) else { return }
+            while let l = x.last, abs(l) < 0.005 { x.removeLast() }
+            let n = x.count; x = x.enumerated().map { $0.element * 0.3 * ($0.offset > n * 45 / 100 ? soft : 1) }
+            var g = SystemRandomNumberGenerator()
+            let full = ([Float](repeating: 0, count: 16000) + x + [Float](repeating: 0, count: 48000)).enumerated().map { $0.element + Float.random(in: -1...1, using: &g) * (hiss > 0.01 && $0.offset < 24000 ? 0.003 : hiss) }
+            let want = words(p.transcribe(full)), l = Listener(whisper: w), out = Out()
+            l.parakeet = p
+            l.onText = { t in out.lock.withLock { out.turns.append(t); out.at.append(Date()) } }
+            let start = Date()
+            for i in stride(from: 0, to: full.count, by: 533) {
+                l.feed(Array(full[i..<min(full.count, i + 533)]))
+                let due = Double(i) / 16000 - Date().timeIntervalSince(start); if due > 0 { Thread.sleep(forTimeInterval: due) }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+            let (turns, at) = out.lock.withLock { (out.turns, out.at) }, got = turns.reduce(0) { $0 + words($1) }
+            lock.withLock {
+                if turns.count != 1 { split += 1 }
+                if got < want - 1 { lost += 1 }
+                if turns.count == 1, got >= want - 1 { late.append(at[0].timeIntervalSince(start) - Double(16000 + n) / 16000) }
+                if turns.count != 1 || got < want - 1 { print("\(f.lastPathComponent) second half at \(soft): \(turns)") }
+            }
+        }
+    }
+    late.sort()
+    print(String(format: "%d sentences: %d cut into pieces or missing, %d lost words; sent %.2f s after the last word (median)", results.count, split, lost, late.isEmpty ? 0 : late[late.count / 2]))
+    exit(0)
+}
+
 // `altitude-tests wake <whisper model> <wav>...`: "Daedalus, do something" said while asleep, with Parakeet loading only once it wakes, as in
 // the app. "steady" wakes at the name, "burst" only after the whole sentence. Prints which words came out, and when.
 if CommandLine.arguments.dropFirst().first == "wake", CommandLine.arguments.count >= 4 {

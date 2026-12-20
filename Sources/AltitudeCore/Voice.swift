@@ -201,6 +201,10 @@ public final class Listener: @unchecked Sendable {
     private var partialBusy = false
     private var partialAt = 0
     private var lastDraft = ""
+    /// The last live hearing of this turn: up to which sample, and where its last word ended.
+    private var drafted: (text: String, through: Int, wordsEnd: Int?)?
+    /// The one before it, when it said something else.
+    private var otherDraft = ""
     private var utterance = 0
     private var converter: AVAudioConverter?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
@@ -340,7 +344,7 @@ public final class Listener: @unchecked Sendable {
     /// Throws away what you've said this turn (Esc): nothing is sent.
     public func discard() { queue.async { if self.speaking { self.reset(); self.onSpeaking?(false) } } }
 
-    private func reset() { segment = []; heardYou = false; misses = 0; checkedAt = 0; justWoken = false; calledAt = 0; speaking = false; quietSamples = 0; partialAt = 0; lastDraft = ""; utterance += 1; live?.cancel() }
+    private func reset() { segment = []; heardYou = false; misses = 0; checkedAt = 0; justWoken = false; calledAt = 0; speaking = false; quietSamples = 0; partialAt = 0; lastDraft = ""; drafted = nil; otherDraft = ""; utterance += 1; live?.cancel() }
 
     fileprivate func dropNotYou(_ sim: Float, keep: [Float]) {
         reset(); onSpeaking?(false); onIgnored?(sim)
@@ -386,11 +390,16 @@ public final class Listener: @unchecked Sendable {
         }
         // Apple's recognizer has been transcribing all along: collecting its text takes ~0.1 s.
         var text = live?.finish(timeout: 1.5) ?? ""
-        let draft = lastDraft
+        // The last live hearing already covers everything up to the pause, so it's the final text too; the one before is the second opinion.
+        let heard = drafted.flatMap { d in live == nil && parakeet != nil && d.wordsEnd != nil && audio.count - d.through <= 6400 ? d.text : nil }
+        let draft = heard == nil ? lastDraft : otherDraft
+        if text.isEmpty, let heard { text = heard }
         reset()
         onSpeaking?(false)
         guard audio.count > 16000 * 3 / 10 else { return }
         if text.isEmpty { text = best?.transcribe(audio) ?? whisper.transcribe(audio) }   // no live recognizer, or it heard nothing
+        // The final pass sometimes hears nothing at all in words the draft had: those requests vanished without a trace.
+        if text.isEmpty { text = draft }
         if let unsure, !QuickCommand.isKnown(text), !WakeWord.isDismissal(text) { onIgnored?(unsure); return }
         if !text.isEmpty { onHearing?(draft); onText?(text) }
     }
@@ -439,7 +448,8 @@ public final class Listener: @unchecked Sendable {
             }
             quietSamples = 0
         } else {
-            noiseFloor = noiseFloor * 0.97 + rms * 0.03
+            // During a turn the floor only goes down: soft words counted as noise raised it until the rest of the sentence was "silence".
+            if !speaking || rms < noiseFloor { noiseFloor = noiseFloor * 0.97 + rms * 0.03 }
             if speaking { quietSamples += samples.count }
         }
         if speaking {
@@ -447,24 +457,19 @@ public final class Listener: @unchecked Sendable {
             if onWake == nil { live?.append(samples) }
             if onWake != nil, hearName() { return }
             if checkVoice() { return }
-            if Double(quietSamples) / 16000 >= Self.endOfTurn(after: lastDraft, base: silence) || segment.count > Self.maxTurn { endTurn() }
+            if Double(quietSamples) / 16000 >= Self.endOfTurn(after: lastDraft, base: silence) || segment.count > Self.maxTurn {
+                if stillTalking() { return }
+                endTurn()
+            }
+            // Or it never gets quiet (a fan, traffic) but no words have come for that long.
+            else if wordsOver() { endTurn() }
             // First draft after 1.2 s: shorter clips make Whisper repeat itself ("open my, open my").
             else if live == nil, onWake == nil, !partialBusy, segment.count >= 19200,
                     segment.count - partialAt >= 16000 * 7 / 10 || (quietSamples >= 4000 && partialAt < segment.count - quietSamples) {
                 // Live transcript: re-read the turn so far off the capture queue; a stale result is dropped. It also
                 // tells the end-of-turn check whether your words so far trail off. So there's always one just after you stop:
                 // an older one missed the last word ("some slowdowns in").
-                partialBusy = true; partialAt = segment.count
-                let audio = segment, id = utterance
-                partialQueue.async {
-                    let text = self.parakeet?.transcribe(audio) ?? self.whisper.transcribe(audio, draft: true)
-                    self.queue.async {
-                        self.partialBusy = false
-                        guard id == self.utterance, !text.isEmpty else { return }
-                        self.lastDraft = text
-                        self.onPartial?(text)
-                    }
-                }
+                startDraft()
             }
         } else {
             // Keep ~0.5 s of pre-roll so the first syllable isn't clipped.
@@ -474,6 +479,45 @@ public final class Listener: @unchecked Sendable {
 }
 
 extension Listener {
+    fileprivate func startDraft() {
+        guard !partialBusy else { return }
+        partialBusy = true; partialAt = segment.count
+        let audio = segment, id = utterance
+        partialQueue.async {
+            let heard: (text: String, wordsEnd: Int?) = self.parakeet?.hear(audio) ?? (self.whisper.transcribe(audio, draft: true), nil)
+            self.queue.async {
+                self.partialBusy = false
+                guard id == self.utterance else { return }
+                if let d = self.drafted?.text, !d.isEmpty, Hearing.plain(d) != Hearing.plain(heard.text) { self.otherDraft = d }
+                self.drafted = (heard.text, audio.count, heard.wordsEnd)
+                guard !heard.text.isEmpty else { return }
+                self.lastDraft = heard.text
+                self.onPartial?(heard.text)
+            }
+        }
+    }
+
+    /// The speech model hears no more words although the room isn't quiet, or never heard any.
+    fileprivate func wordsOver() -> Bool {
+        guard parakeet != nil, live == nil, onWake == nil, onEnroll == nil, !justWoken, let d = drafted, segment.count - d.through <= 6400 else { return false }
+        guard let end = d.wordsEnd else { return d.text.isEmpty && d.through > 16000 * 4 }
+        return Double(d.through - end) / 16000 >= Self.endOfTurn(after: d.text, base: silence) + 0.2
+    }
+
+    /// It's been quiet long enough to end the turn, but quiet only means not loud: soft words at the end of a sentence counted as silence
+    /// and were cut off. So the speech model says when the last word was, and the pause is measured from there. True: keep listening.
+    fileprivate func stillTalking() -> Bool {
+        guard parakeet != nil, live == nil, onWake == nil, onEnroll == nil, !justWoken, segment.count >= 19200, segment.count <= Self.maxTurn else { return false }
+        // A hearing from before the pause says nothing about it: get a new one (~0.1 s), but don't wait for it forever.
+        guard let d = drafted, segment.count - d.through <= 6400 else {
+            startDraft()
+            return Double(quietSamples) / 16000 < Self.endOfTurn(after: lastDraft, base: silence) + 1
+        }
+        guard let end = d.wordsEnd else { return false }
+        quietSamples = min(quietSamples, max(0, segment.count - end))
+        return Double(quietSamples) / 16000 < Self.endOfTurn(after: d.text, base: silence)
+    }
+
     /// What was said after the name, "" for just the name, nil if it wasn't called (or not by you).
     fileprivate func calledIn(_ audio: [Float], whole: Bool) -> String? {
         // The name is at the start: a long speech needs no more than that to rule it out.

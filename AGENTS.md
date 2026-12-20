@@ -117,6 +117,8 @@ tests, including similar phrases that must *not* match, and return what really h
 - Whisper models must be freed before exit, or macOS reports "quit unexpectedly". Exit must also wait for one that another
   thread is still freeing, so `Whisper` keeps strong references to loaded models; weak ones missed that. Check with
   `.build/debug/altitude-tests quit <model file> <held | freeing:0>` (exit code 0, not 134).
+- Loudness doesn't tell when someone stops talking: soft sentence endings were cut off. The pause counts from the last word the speech model
+  hears. After changes run `altitude-tests turns`, also with `FAN=1` (a steady noise must not keep a turn open).
 - The final text isn't better than the last live draft, and names are misheard most: `Hearing.swift` sends the model both, plus apps it sounds
   like. Only hints: never act on a guess locally ("Go down" sounds nearly like "Go Zen").
 - The wake word runs while the name is being said, with a second pass to reject ordinary words. Recheck false wake-ups after changes.
