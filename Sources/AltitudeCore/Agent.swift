@@ -461,6 +461,7 @@ public final class Agent: @unchecked Sendable {
             if a["type"] != nil, i > 0, let prev = Optional(review.actions[i - 1]), prev["press"] != nil || prev["click"] != nil {
                 try await Task.sleep(nanoseconds: 250_000_000)   // a field clicked a moment ago isn't focused yet: text went nowhere
             }
+            if i + 1 < review.actions.count, !settings.dryRun, review.actions[i + 1]["next"] != nil || review.actions[i + 1]["expect"] != nil { await rememberScreen(actFrame) }
             if let err = try await perform(a, frame: actFrame, normalized: norm) {
                 failed.append("action \(i + 1) \(Self.compactJSON(a, fallback: "")): \(err)")
                 // The rest counted on this one: "open Find My" failed, and the cmd+q after it quit Claude.

@@ -555,6 +555,9 @@ do {
     check(found(PlanAhead.pick("Copyright", in: old, known: known)) == nil && found(PlanAhead.pick("Left", in: old, known: known)) == nil, "next: no match stays no match")
     check(found(PlanAhead.pick("Open", in: [el("button", "Open", 10, 0), el("text", "Open", 12, 2)], known: [])) == 10, "next: a button and its own text are one")
     check(found(PlanAhead.pick("Search", in: [el("field", "Search = \"cats\"", 10, 0)], known: [])) == 10, "next: a field is found by name, whatever it holds")
+    let before = Set(["Untitled"].map(PlanAhead.titleKey) + old.map(PlanAhead.key))
+    check(PlanAhead.seen("Untitled", titles: ["Untitled"], elements: old, known: before) == .old && PlanAhead.seen("Untitled", titles: ["Untitled", "Untitled 2"], elements: old, known: before) == .new
+        && PlanAhead.seen("Inbox", titles: ["Untitled"], elements: old, known: before) == .no, "expect: a document that was already open isn't the new one")
     check(["Send", "Delete Note", "Move to Trash", "Empty Trash…", "Buy Now", "Don't Save", "Replace"].allSatisfy(PlanAhead.mustLookFirst), "unseen: buttons with consequences need a look")
     check(!["Right", "New Folder", "Sender", "Save", "Move & Resize", "Postpone"].contains(where: PlanAhead.mustLookFirst), "unseen: ordinary buttons don't")
     check(Agent.problem(["menu": ["Window", "Zoom"]], width: 100, height: 100) == nil && Agent.problem(["menu": ["Window"]], width: 100, height: 100) != nil && Agent.problem(["menu": "Window"], width: 100, height: 100) != nil, "menu needs a path")

@@ -50,6 +50,16 @@ public enum PlanAhead {
         return distinct.count == 1 ? .one(distinct[0], new: !fresh.isEmpty) : .several(distinct.count)
     }
 
+    public enum Seen { case no, old, new }
+    /// Whether these words are on screen, and whether they only just appeared: an "Untitled" that was already open isn't the new one.
+    public static func seen(_ words: String, titles: [String], elements: [UIElement], known: Set<String>) -> Seen {
+        let want = norm(words)
+        guard !want.isEmpty else { return .no }
+        let keys = titles.filter { norm($0).contains(want) }.map(titleKey) + elements.filter { $0.label.lowercased().contains(want) }.map(key)
+        return keys.isEmpty ? .no : keys.contains { !known.contains($0) } ? .new : .old
+    }
+    public static func titleKey(_ t: String) -> String { "title|" + norm(t) }
+
     static func windowTitles(_ pid: pid_t) -> [String] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
@@ -97,6 +107,12 @@ extension Agent {
         }.value
     }
 
+    /// Remembers what's on screen just before an action whose result is waited for.
+    func rememberScreen(_ frame: Frame) async {
+        let now = await look(frame)
+        knownElements = Set(now.elements.map(PlanAhead.key) + now.titles.map(PlanAhead.titleKey))
+    }
+
     /// {"next":"Label"}: waits for that control, then clicks it. Returns why not, or nil.
     func pressNext(_ label: String, frame: Frame, timeout: Double = 4) async throws -> String? {
         if PlanAhead.mustLookFirst(label) { return "\"\(label)\" has consequences, so it isn't pressed unseen: look at this screenshot, then press it if it's right" }
@@ -113,7 +129,6 @@ extension Agent {
                    UIElements.isReachable(e) {
                     emitAction(String(format: "next %@ %@ (found in %.2fs)", e.role, String(e.label.prefix(30)), Date().timeIntervalSince(start)))
                     await input.click(e.center)
-                    knownElements = Set(now.map(PlanAhead.key))
                     return nil
                 }
                 last = e; several = 0
@@ -127,11 +142,13 @@ extension Agent {
 
     /// {"expect":"words"}: waits until they're on screen. Returns why not, or nil.
     func expect(_ words: String, frame: Frame, timeout: Double = 4) async throws -> String? {
-        let want = PlanAhead.norm(words), start = Date()
+        let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             let now = await look(frame)
             try Task.checkCancellation()
-            if now.titles.contains(where: { PlanAhead.norm($0).contains(want) }) || now.elements.contains(where: { $0.label.lowercased().contains(want) }) {
+            let seen = PlanAhead.seen(words, titles: now.titles, elements: now.elements, known: knownElements)
+            // There all along: give the last action a moment to show its own result before taking that as the answer.
+            if seen == .new || (seen == .old && Date().timeIntervalSince(start) > 1) {
                 emitAction(String(format: "expect \"%@\" (seen in %.2fs)", String(words.prefix(30)), Date().timeIntervalSince(start)))
                 return nil
             }
