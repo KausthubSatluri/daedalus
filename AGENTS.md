@@ -48,7 +48,7 @@ scripts/try-task.sh 90 "Open Calculator and work out 12 times 9"   # a real task
   `ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'` (wait for 25 or more).
 - Put back what you change (volume, brightness, windows), remove your own test files, and restart Daedalus afterwards.
 - More switches (`--hear`, `--ax-dump`, `--ax-find`, `--echo-record`, `--overlay --listen`) are commented in
-  `Sources/AltitudeApp/AltitudeApp.swift`. Audio test modes (`echo`, `scene`, `name`, `voices`, `hear`) are at the top of
+  `Sources/AltitudeApp/AltitudeApp.swift`. Audio test modes (`echo`, `scene`, `name`, `voices`, `hear`, `quit`) are at the top of
   `Sources/altitude-tests/main.swift`.
 
 ### Debugging
@@ -105,7 +105,9 @@ tests, including similar phrases that must *not* match, and return what really h
 **Voice**
 - Judge the voice over the whole turn, on voiced audio only. Judging pieces cut commands in half.
 - Audio is matched to the Mac's own sound by host clock. Don't replace that with fixed delays.
-- Whisper models must be freed before exit, or macOS reports "quit unexpectedly" every time.
+- Whisper models must be freed before exit, or macOS reports "quit unexpectedly". Exit must also wait for one that another
+  thread is still freeing, so `Whisper` keeps strong references to loaded models; weak ones missed that. Check with
+  `.build/debug/altitude-tests quit <model file> <held | freeing:0>` (exit code 0, not 134).
 - The wake word runs while the name is being said, with a second pass to reject ordinary words. Recheck false wake-ups after changes.
 
 **System calls**

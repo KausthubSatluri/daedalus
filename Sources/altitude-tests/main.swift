@@ -116,6 +116,18 @@ func drafts() throws {
 }
 if CommandLine.arguments.dropFirst().first == "draft", CommandLine.arguments.count >= 4 { try drafts(); exit(0) }   // Whisper is freed before exit
 
+// `altitude-tests quit <model file> <held | freeing:ms>`: exits while a Whisper model is still held, or that many ms after a
+// background thread starts freeing it (an audio block often lets go of it last). Must exit 0, not abort.
+if CommandLine.arguments.dropFirst().first == "quit", CommandLine.arguments.count >= 4 {
+    final class Box: @unchecked Sendable { var w: Whisper?; init(_ w: Whisper) { self.w = w } }
+    let box = Box(try Whisper(model: URL(fileURLWithPath: CommandLine.arguments[2])))
+    if let ms = Double(CommandLine.arguments[3].replacingOccurrences(of: "freeing:", with: "")) {
+        DispatchQueue(label: "quit-test").async { box.w = nil }
+        usleep(useconds_t(ms * 1000))
+    }
+    exit(0)
+}
+
 // `altitude-tests hear <model file> <clip.wav | pause:seconds>...`: replays clips and pauses through the real Listener in
 // real time (as the microphone would deliver them) and prints each draft and each finished turn.
 func readWAV(_ path: String) throws -> [Float] {
