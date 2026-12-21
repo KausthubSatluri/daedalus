@@ -146,6 +146,9 @@ public final class AXTree: @unchecked Sendable {
                     else if ["checkbox", "switch", "option"].contains(kind) { value = (v[4] as? NSNumber).map { ["off", "on", "mixed"][Swift.min(2, Swift.max(0, $0.intValue))] } ?? "" }
                     else if let n = v[4] as? NSNumber, ["slider", "progress", "level", "stepper"].contains(kind) { value = "\(n)" }
                     else if kind == "popup" || kind == "heading" { value = str(4) ?? ""; if label.isEmpty { label = value; value = "" } }
+                    if kind == "popup", let t = UIElements.attr(el, "AXTitleUIElement"), let name = UIElements.attr(t as! AXUIElement, kAXValueAttribute) as? String ?? UIElements.attr(t as! AXUIElement, kAXTitleAttribute) as? String, !name.isEmpty, name != label {
+                        if value.isEmpty { value = label }; label = name   // named by the text beside it
+                    }
                     if kind == "row" { label = Self.rowText(el) }
                     if label.isEmpty, ["button", "link", "row", "menu", "checkbox", "tab"].contains(kind) { label = UIElements.childText(el) }
                     if label.isEmpty { label = str(12) ?? "" }
@@ -227,6 +230,14 @@ public final class AXTree: @unchecked Sendable {
         return []
     }
 
+    /// The unnamed control right after its caption: Zen lists a dropdown only by its current choice.
+    static func captioned(_ name: String, in items: [Item]) -> [Item] {
+        let want = PlanAhead.norm(name).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+        return zip(items, items.dropFirst()).filter { a, b in
+            a.role == "text" && PlanAhead.norm(a.label).trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == want && (b.role == "popup" || b.role == "slider" || b.role == "stepper" || fields.contains(b.role))
+        }.map(\.1)
+    }
+
     public enum Pressed: Sendable { case ok(how: String), click(CGPoint), no(String) }
 
     /// Presses through Accessibility, without the mouse. `.click`: it has no press of its own, so a real click is needed there.
@@ -296,13 +307,16 @@ public final class AXTree: @unchecked Sendable {
         var can: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &can) == .success, can.boolValue else { return "its value can't be set directly" }
         // On a web page always focus first: Safari puts the text in whichever field has the focus, not in this one.
-        // Elsewhere only when it won't work without, since it can bring the app to the front.
-        for focus in Self.inWebPage(el) ? [true] : [false, true] {
+        // Elsewhere only when it won't work without, since it can bring the app to the front. The other browsers fill the right one
+        // unfocused (and Zen can't always focus one while it's in the background).
+        var pid: pid_t = 0; AXUIElementGetPid(el, &pid)
+        let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "", strict = Self.inWebPage(el) && !(id != "com.apple.Safari" && UIElements.browsers.contains(id))
+        for focus in strict ? [true] : [false, true] {
             if focus {
                 AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 for _ in 0..<10 where (UIElements.attr(el, kAXFocusedAttribute) as? Bool) != true { Thread.sleep(forTimeInterval: 0.03) }
                 // Not focused: the text could land in another field, so better none at all.
-                if Self.inWebPage(el), Self.fields.contains(item.role), (UIElements.attr(el, kAXFocusedAttribute) as? Bool) != true { return "it can't be focused: click it and type instead" }
+                if strict, Self.fields.contains(item.role), (UIElements.attr(el, kAXFocusedAttribute) as? Bool) != true { return "it can't be focused: click it and type instead" }
             }
             guard AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, new) == .success else { if focus { return "it refused the new value" }; continue }
             for _ in 0..<8 {

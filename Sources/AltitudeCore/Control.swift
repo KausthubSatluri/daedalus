@@ -149,6 +149,14 @@ public final class ControlServer: @unchecked Sendable {
     }
 
     private func handle(_ r: Request) async -> Reply {
+        // --back: the app you were in comes forward again, before the reply.
+        guard r.b("back"), let was = NSWorkspace.shared.frontmostApplication else { return await handled(r) }
+        let reply = await handled(r)
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != was.processIdentifier, !was.isTerminated { _ = await Self.bringForward(was.processIdentifier) }
+        return reply
+    }
+
+    private func handled(_ r: Request) async -> Reply {
         switch r.s("do") ?? "" {
         case "state": return await state()
         case "look": return await looked(r)
@@ -343,12 +351,17 @@ public final class ControlServer: @unchecked Sendable {
         guard let name = r.s("name") else { return (nil, 0, .init(), .no("say which element: id or name")) }
         guard let (pid, app) = await find(r) else { return (nil, 0, .init(), Self.notRunning(r)) }
         var l = look(r, pid, max: 4000)
-        func named(_ l: AXTree.Look) -> [AXTree.Item] { AXTree.pick(name, in: r.s("role").map { role in l.items.filter { $0.role == role } } ?? l.items) }
+        func named(_ l: AXTree.Look) -> [AXTree.Item] {
+            let role = r.s("role"), hits = AXTree.pick(name, in: role.map { role in l.items.filter { $0.role == role } } ?? l.items)
+            guard hits.allSatisfy({ $0.role == "text" }) else { return hits }
+            let beside = AXTree.captioned(name, in: l.items).filter { role == nil || $0.role == role }
+            return beside.isEmpty ? hits : beside
+        }
         var hits = named(l)
         // Scrolled out of view is fine: pressing needs no mouse.
         if hits.isEmpty, !r.b("all") { let more = look(r, pid, all: true, max: 6000); hits = named(more); if hits.isEmpty { l.cut = more.cut } }
         // A field and its caption have the same name: only the field can be filled.
-        if r.s("do") == "set" { let can = hits.filter { AXTree.fields.contains($0.role) || ["slider", "stepper", "password field"].contains($0.role) }; if !can.isEmpty { hits = can } }
+        if r.s("do") == "set" { let can = hits.filter { AXTree.fields.contains($0.role) || ["slider", "stepper", "popup", "password field"].contains($0.role) }; if !can.isEmpty { hits = can } }
         if hits.isEmpty { return (nil, pid, l, .no("nothing called \"\(name)\" in \(app) — \(l.window)" + (l.cut.map { " (\($0))" } ?? ""))) }
         if hits.count > 1 { return (nil, pid, l, .no("\(hits.count) things match \"\(name)\":\n" + hits.prefix(12).map(\.line).joined(separator: "\n"))) }
         return (hits[0], pid, l, nil)
@@ -367,8 +380,6 @@ public final class ControlServer: @unchecked Sendable {
         case .ok(let h): how = h
         case .no(let why): return .no("\(i.line): \(why)")
         case .click(let at):
-            let was = r.b("back") ? NSWorkspace.shared.frontmostApplication : nil
-            defer { if let was, was.processIdentifier != pid { Task { _ = await Self.bringForward(was.processIdentifier) } } }
             _ = await Self.bringForward(pid)
             if let w = UIElements.attr(i.element, kAXWindowAttribute) { AXUIElementPerformAction(w as! AXUIElement, kAXRaiseAction as CFString); try? await Task.sleep(nanoseconds: 150_000_000) }   // from behind the app's other windows
             let now = UIElements.frame(i.element).map { CGPoint(x: $0.midX, y: $0.midY) } ?? at
@@ -378,12 +389,33 @@ public final class ControlServer: @unchecked Sendable {
         return .ok("\(how) \(i.line)\n" + (r.b("quiet") ? "" : await after(before, r, pid)))
     }
 
+    /// Picks from a dropdown. Returns why not, or nil. Some (Zen's) only open while their app is in front.
+    private func choose(_ text: String, from popup: AXTree.Item, _ r: Request, _ pid: pid_t) async -> String? {
+        func options() -> [AXTree.Item] { look(r, pid, max: 4000).items.filter { $0.role == "menu item" } }
+        var there = options()
+        for forward in [false, true] where there.isEmpty {
+            if forward, !(await Self.bringForward(pid)) { return "its choices only open while the app is in front, and it won't come forward" }
+            if case .no(let why) = AXTree.shared.press(popup) { return why }
+            for _ in 0..<8 where there.isEmpty { try? await Task.sleep(nanoseconds: 80_000_000); there = options() }
+        }
+        if there.isEmpty { return "its choices didn't open" }
+        let hits = AXTree.pick(text, in: there)
+        guard hits.count == 1 else {
+            _ = AXTree.shared.press(popup)   // closes it again
+            return (hits.isEmpty ? "it has no \"\(text)\"" : "\(hits.count) choices match \"\(text)\"") + ". Choices: " + there.prefix(40).map(\.label).joined(separator: ", ")
+        }
+        if case .no(let why) = AXTree.shared.press(hits[0]) { return why }
+        for _ in 0..<15 where !options().isEmpty { try? await Task.sleep(nanoseconds: 60_000_000) }
+        return nil
+    }
+
     private func set(_ r: Request) async -> Reply {
         guard let text = r.o["text"] as? String else { return .no("set needs text") }
         let (found, pid, before, no) = await target(r)
         guard let i = found else { return no! }
         if let why = Self.onlyThePerson(label: i.label, role: i.role, bundle: Self.bundle(pid), window: before.window) { return .no("not done: \(why)") }
-        let was = NSWorkspace.shared.frontmostApplication, why = AXTree.shared.set(i, text)
+        if !r.b("sure"), i.role == "popup", let why = Self.needsSure(["press": 1], label: text, role: "button", bundle: nil) { return Self.unsure(why) }
+        let was = NSWorkspace.shared.frontmostApplication, why = i.role == "popup" ? await choose(text, from: i, r, pid) : AXTree.shared.set(i, text)
         // Focusing a field on a page can bring its browser forward, a moment later: go back to where the user was.
         if let was, was.processIdentifier != pid {
             for _ in 0..<6 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -397,13 +429,11 @@ public final class ControlServer: @unchecked Sendable {
     private func act(_ r: Request) async -> Reply {
         guard let a = r.o["action"] as? [String: Any], !a.isEmpty else { return .no("act needs an action") }
         var pid: pid_t?
-        let was = r.b("back") ? NSWorkspace.shared.frontmostApplication : nil   // --back: the app you were in comes forward again
         if r.app != nil {
             guard let (p, name) = await find(r) else { return Self.notRunning(r) }
             pid = p
             if !(await Self.bringForward(p)) { return .no("\(name) didn't come to the front (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing") is), so nothing was done") }
         }
-        defer { if let was, was.processIdentifier != pid { Task { _ = await Self.bringForward(was.processIdentifier) } } }
         let front = pid.flatMap { NSRunningApplication(processIdentifier: $0) } ?? InputDriver.appInFront()
         if !r.b("sure"), let why = Self.needsSure(a, label: nil, role: nil, bundle: front?.bundleIdentifier) { return Self.unsure(why) }
         if let n = r.n("into").map(Int.init) {

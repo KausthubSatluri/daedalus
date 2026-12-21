@@ -89,7 +89,9 @@ def safari():
         for r in (dae("set", "Name", "Maya Test", "Safari", *w), dae("set", "Notes", "two\nlines", "Safari", *w), dae("set", "How many", "8", "Safari", *w), dae("press", "Newsletter", "Safari", *w, "--role", "checkbox"),
                   dae("press", "Aisle seat", "Safari", *w, "--role", "option")): check(r["ok"], "Safari: " + r.get("text", r.get("error", "")).split("\n")[0][:60], r)
         check(front() == was, "Safari: stayed in the background", front())
-        r = dae("press", "City", "Safari", *w, "--role", "popup"); r2 = dae("press", "Dallas", "Safari", *w); check(r["ok"] and r2["ok"], "Safari: dropdown", (r, r2))
+        r = dae("press", "City", "Safari", *w, "--role", "popup"); r2 = dae("press", "Pittsburgh", "Safari", *w); check(r["ok"] and r2["ok"], "Safari: dropdown by hand", (r, r2))
+        r = dae("set", "City", "Dallas", "Safari", *w); check(r["ok"], "Safari: dropdown in one go", r)
+        r = dae("set", "City", "Atlantis", "Safari", *w); check(not r["ok"] and "Pittsburgh" in r["error"], "Safari: a choice that isn't there", r)
         r = dae("set", "PIN", "1234", "Safari", *w); check(not r["ok"] and "person" in r["error"], "Safari: password fields are refused", r)
         r = dae("press", "Keep draft", "Safari", *w); got = r.get("text", "")
         got = got[got.find("Saved: ") + 7:].split("\n")[0].rstrip('"')

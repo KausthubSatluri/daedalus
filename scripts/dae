@@ -9,7 +9,7 @@ Read (works for windows behind others; no screenshot, no mouse):
   dae shot [APP] [--area X Y W H] [--scale 2] [--to FILE]    picture of one window, an area or the screen; prints its path
 Do (prints what changed):
   dae press e12 | "NAME" [APP] [--role button] [--mouse|--double|--right] [--action AXShowMenu] [--sure]
-  dae set e12|"NAME" "TEXT" [APP]         fill a field at once
+  dae set e12|"NAME" "TEXT" [APP]         fill a field at once, move a slider, choose from a dropdown
   dae type "TEXT" [APP] [--into e12]      real typing; line breaks never send
   dae key cmd+s [APP]    dae menu APP File "New Note"    dae open APP|URL    dae quit APP
   dae click X Y    dae act '{"scroll":[x,y,-10]}' [APP]    dae system "volume 20%"
@@ -104,6 +104,7 @@ def main():
         last = json.loads(line); show(last, raw)
         if o["do"] != "watch" or last.get("event") == "end": break
     if last is None: print("Daedalus closed the connection", file=sys.stderr); return 2
+    if o["do"] == "watch" and last.get("event") != "end": print("Daedalus closed the connection", file=sys.stderr); return 2
     return 0 if last.get("ok") else 3 if last.get("timeout") else 4 if last.get("needs_sure") else 1
 
 
