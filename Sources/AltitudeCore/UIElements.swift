@@ -135,8 +135,36 @@ public enum UIElements {
         // Once per app: setting it again on every step may make the browser rebuild its tree (slow lists).
         var pid: pid_t = 0; AXUIElementGetPid(app, &pid)
         guard ownersLock.withLock({ enabled.insert(pid).inserted }) else { return }   // two reads at once crashed it
+        askForWeb(app)
+    }
+    private static func askForWeb(_ app: AXUIElement) {
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+
+    nonisolated(unsafe) private static var chromium: [pid_t: Bool] = [:], askedAgain: [pid_t: Date] = [:]
+    static func isChromium(_ pid: pid_t) -> Bool {
+        if let known = ownersLock.withLock({ chromium[pid] }) { return known }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: (NSRunningApplication(processIdentifier: pid)?.bundleURL?.path ?? "") + "/Contents/Frameworks")) ?? []
+        let is_ = names.contains { $0.hasPrefix("Electron Framework") || $0.hasSuffix("Browser Framework.framework") || $0.contains("Chrome Framework") || $0.contains("Chromium Framework") || $0.contains("Edge Framework") }
+        ownersLock.withLock { chromium[pid] = is_ }
+        return is_
+    }
+    /// Asks a Chromium or Electron app again when its page isn't listed: one still starting up loses the first request, and Chrome and
+    /// VS Code then stayed unreadable for good. At most every 3 s. True if it was asked.
+    static func askAgainForWeb(_ pid: pid_t) -> Bool {
+        let is_ = isChromium(pid)
+        let ask = ownersLock.withLock { () -> Bool in
+            guard is_, Date().timeIntervalSince(askedAgain[pid] ?? .distantPast) > 3 else { return false }
+            askedAgain[pid] = Date(); return true
+        }
+        if ask {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 1)
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+            askForWeb(app)
+        }
+        return ask
     }
 
     /// Finds the topmost interactive container (a floating preview's AXWebArea, modal AXDialog, AXSheet, or AXPopover)

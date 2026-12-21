@@ -299,6 +299,15 @@ public final class ControlServer: @unchecked Sendable {
         return nil
     }
     private static func bundle(_ pid: pid_t) -> String? { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+    /// Whether a click at one of these points, or the keyboard, would reach one of macOS's prompts.
+    static func promptInTheWay(at points: [CGPoint], keys: Bool) -> Bool {
+        guard prompts.contains(where: { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }) else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.3)
+        func isPrompt(_ e: AXUIElement) -> Bool { var p: pid_t = 0; AXUIElementGetPid(e, &p); return bundle(p).map(prompts.contains) ?? false }
+        if keys, let f = UIElements.attr(system, kAXFocusedApplicationAttribute), isPrompt(f as! AXUIElement) { return true }
+        return points.contains { var hit: AXUIElement?; return AXUIElementCopyElementAtPosition(system, Float($0.x), Float($0.y), &hit) == .success && hit.map(isPrompt) == true }
+    }
     /// Keys go to a prompt when it has the keyboard, and a click to whatever is on top there.
     private static func hitsPrompt(_ a: [String: Any]) -> String? {
         let system = AXUIElementCreateSystemWide()
@@ -335,6 +344,7 @@ public final class ControlServer: @unchecked Sendable {
         if now.window != before.window { out.append("window is now: \(now.window.isEmpty ? "(untitled)" : now.window)") }
         if now.windows.count != before.windows.count { out.append("windows: \(now.windows.map { $0.isEmpty ? "(untitled)" : $0 }.joined(separator: " | "))") }
         if let f = InputDriver.appInFront()?.localizedName, f != before.front { out.append("in front: \(f)") }
+        if now.items.isEmpty, !before.items.isEmpty { return (out + ["its window is gone"]).joined(separator: "\n") }
         out += AXTree.difference(before.items, now.items, limit: Int(r.n("changes") ?? 40))
         if now.items.isEmpty, let c = now.cut { out.append(c) }
         return out.isEmpty ? "nothing visible changed" : out.joined(separator: "\n")
@@ -414,6 +424,9 @@ public final class ControlServer: @unchecked Sendable {
         let (found, pid, before, no) = await target(r)
         guard let i = found else { return no! }
         if let why = Self.onlyThePerson(label: i.label, role: i.role, bundle: Self.bundle(pid), window: before.window) { return .no("not done: \(why)") }
+        if text.contains("/"), PlanAhead.norm(i.label).hasPrefix("save as") || AXTree.captioned("Save As", in: before.items).contains(where: { $0.id == i.id }) {
+            return .no("only a file name goes here (a / would become part of it). For the folder: dae key cmd+shift+g, then type its path and press return")
+        }
         if !r.b("sure"), i.role == "popup", let why = Self.needsSure(["press": 1], label: text, role: "button", bundle: nil) { return Self.unsure(why) }
         let was = NSWorkspace.shared.frontmostApplication, why = i.role == "popup" ? await choose(text, from: i, r, pid) : AXTree.shared.set(i, text)
         // Focusing a field on a page can bring its browser forward, a moment later: go back to where the user was.
@@ -427,7 +440,11 @@ public final class ControlServer: @unchecked Sendable {
 
     /// The agent's own actions. With `app`, that app is brought to the front first, so keys can't land in another one.
     private func act(_ r: Request) async -> Reply {
-        guard let a = r.o["action"] as? [String: Any], !a.isEmpty else { return .no("act needs an action") }
+        guard var a = r.o["action"] as? [String: Any], !a.isEmpty else { return .no("act needs an action") }
+        // "Visual Studio Code" runs as "Code": the same names work for quitting as for looking.
+        if let q = a["quit"] as? String, let app = Self.running(q)?.localizedName { a["quit"] = app }
+        let paste = a["paste"] as? String
+        if paste != nil { a = ["key": "cmd+v"] }
         var pid: pid_t?
         if r.app != nil {
             guard let (p, name) = await find(r) else { return Self.notRunning(r) }
@@ -444,9 +461,25 @@ public final class ControlServer: @unchecked Sendable {
             if (UIElements.attr(i.element, kAXFocusedAttribute) as? Bool) != true, let f = UIElements.frame(i.element), let e = await perform(["click": [f.midX, f.midY]]) { return .no(e) }
         }
         let watched = pid ?? front?.processIdentifier, before = watched.map { look(r, $0) }
-        if let e = await perform(a, in: pid) { return .no(e) }
+        let mine = paste.map(Self.lend)
+        let failed = await perform(a, in: pid)
+        if let mine { try? await Task.sleep(nanoseconds: 500_000_000); mine() }   // the app reads it a moment after the keys
+        if let e = failed { return .no(e) }
         guard let watched, let before, !r.b("quiet") else { return .ok("done") }
         return .ok("done\n" + (await after(before, r, watched)))
+    }
+
+    /// Puts text on the clipboard; what it returns puts back everything that was there, unless something else was copied meanwhile.
+    private static func lend(_ text: String) -> @Sendable () -> Void {
+        let board = NSPasteboard.general
+        nonisolated(unsafe) let old = (board.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        }
+        board.clearContents(); board.setString(text, forType: .string)
+        let mine = board.changeCount
+        return { let board = NSPasteboard.general; if board.changeCount == mine { board.clearContents(); if !old.isEmpty { board.writeObjects(old) } } }
     }
 
     private func menu(_ r: Request) async -> Reply {
@@ -480,7 +513,9 @@ public final class ControlServer: @unchecked Sendable {
         guard r.s("text") != nil || r.s("gone") != nil || r.s("title") != nil || r.b("change") else { return .no("wait needs text, gone, title or change") }
         var first: [String]?, wasThere = false
         while !Task.isCancelled {
-            if let (pid, _) = await find(r) {
+            let there = await find(r)
+            if there == nil, r.s("gone") != nil, r.app != nil { return .ok("\(r.app!) isn't running") }
+            if let (pid, _) = there {
                 let l = look(r, pid, max: 4000)
                 func has(_ s: String) -> AXTree.Item? { let q = s.lowercased(); return l.items.first { $0.label.lowercased().contains(q) || $0.value.lowercased().contains(q) } }
                 let took = String(format: "after %.1f s", Date().timeIntervalSince(start))

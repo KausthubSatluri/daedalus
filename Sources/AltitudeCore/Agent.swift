@@ -820,6 +820,14 @@ public final class Agent: @unchecked Sendable {
         let scaleX = frame.screenSize.width / (normalized ? 1000 : max(1, frame.pixelSize.width))
         let scaleY = frame.screenSize.height / (normalized ? 1000 : max(1, frame.pixelSize.height))
         func describe(_ s: String) { emit(.action(s)) }
+        // macOS's own permission and password prompts are answered by the person, never by the model.
+        if !settings.dryRun {
+            var at: [CGPoint] = ["click", "double", "drag"].compactMap { k in let n = nums(a[k]); return n.count >= 2 ? pt(n[0], n[1]) : nil }
+            if let n = nums([a["press"] ?? ""]).first.map(Int.init), n >= 1, n <= elements.count { at.append(elements[n - 1].center) }
+            if ControlServer.promptInTheWay(at: at, keys: a["key"] != nil || a["type"] != nil || a["hold"] != nil) {
+                return "that's a macOS permission or password prompt: only the person answers those. If the task needs it, use handoff; if not, leave it and work around it"
+            }
+        }
         if let v = a["click"] { let n = nums(v); guard n.count >= 2 else { return "bad arguments" }; describe("click"); await input.click(pt(n[0], n[1])) }
         else if let v = a["double"] { let n = nums(v); guard n.count >= 2 else { return "bad arguments" }; describe("double click"); await input.click(pt(n[0], n[1]), count: 2) }
         else if let v = a["right"] { let n = nums(v); guard n.count >= 2 else { return "bad arguments" }; describe("right click"); await input.click(pt(n[0], n[1]), right: true) }
@@ -990,7 +998,7 @@ public final class Agent: @unchecked Sendable {
         input.clickPid = nil
         if app.bundleIdentifier == "com.apple.finder" { UIElements.closeWindows(of: app.processIdentifier); return nil }
         _ = app.terminate()
-        for _ in 0..<35 where !app.isTerminated { try? await Task.sleep(nanoseconds: 100_000_000) }
+        for _ in 0..<60 where !app.isTerminated { try? await Task.sleep(nanoseconds: 100_000_000) }
         return app.isTerminated ? nil : "\(name) is still open: it's probably asking something (save changes?) or a pop-up is in the way. Look, deal with that, then quit it again"
     }
 

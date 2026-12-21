@@ -11,6 +11,7 @@ Do (prints what changed):
   dae press e12 | "NAME" [APP] [--role button] [--mouse|--double|--right] [--action AXShowMenu] [--sure]
   dae set e12|"NAME" "TEXT" [APP]         fill a field at once, move a slider, choose from a dropdown
   dae type "TEXT" [APP] [--into e12]      real typing; line breaks never send
+  dae paste "TEXT" [APP]                 all at once, for code (typing gets auto-indented); your clipboard is put back
   dae key cmd+s [APP]    dae menu APP File "New Note"    dae open APP|URL    dae quit APP
   dae click X Y    dae act '{"scroll":[x,y,-10]}' [APP]    dae system "volume 20%"
 Wait and watch:
@@ -67,7 +68,7 @@ def request(cmd, o, rest):
         o.update({"id": int(rest[0][1:])} if re.fullmatch(r"e\d+", rest[0]) else {"name": rest[0]})
         if cmd == "set": o["text"] = rest[1]
         app(2 if cmd == "set" else 1)
-    elif cmd in ("type", "key"): need(1, cmd + " TEXT [APP]"); o.update(do="act", action={cmd: rest[0]}); app(1)
+    elif cmd in ("type", "key", "paste"): need(1, cmd + " TEXT [APP]"); o.update(do="act", action={cmd: rest[0]}); app(1)
     elif cmd in ("open", "quit"): need(1, cmd + " APP"); o.update(do="act", action={cmd: " ".join(rest)})
     elif cmd == "click": need(2, "click X Y"); o.update(do="act", action={("double" if o.pop("double", 0) else "right" if o.pop("right", 0) else "click"): [float(rest[0]), float(rest[1])]}); app(2)
     elif cmd == "act": need(1, "act JSON [APP]"); o["action"] = json.loads(rest[0]); app(1)

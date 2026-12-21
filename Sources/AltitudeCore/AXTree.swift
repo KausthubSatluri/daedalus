@@ -93,11 +93,13 @@ public final class AXTree: @unchecked Sendable {
         r.window = Self.title(w); r.frame = UIElements.frame(w) ?? .null
         (r.items, r.cut) = walk(w, clip: all ? nil : r.frame, max: max, deadline: t0 + budget, textLimit: textLimit, only: main ? "AXLandmarkMain" : nil)
         // A web or Electron app asked for the first time builds its list now: wait until it stops growing.
-        if fresh {
-            for _ in 0..<8 {
+        let noPage = !r.items.isEmpty && Self.parts(of: w, where: { _ in false }, deadline: Date() + 0.5, role: "AXWebArea").isEmpty
+        if fresh || (noPage && UIElements.askAgainForWeb(pid)) {
+            let slow = noPage && UIElements.isChromium(pid)
+            for _ in 0..<14 {
                 Thread.sleep(forTimeInterval: 0.25)
                 let again = walk(w, clip: all ? nil : r.frame, max: max, deadline: Date() + budget, textLimit: textLimit, only: main ? "AXLandmarkMain" : nil)
-                let same = again.0.count == r.items.count
+                let same = again.0.count == r.items.count && !(slow && again.0.count < r.windows.count + 25 && Date().timeIntervalSince(t0) < 3.2)
                 (r.items, r.cut) = again
                 if same { break }
             }
@@ -153,7 +155,10 @@ public final class AXTree: @unchecked Sendable {
                     if label.isEmpty, ["button", "link", "row", "menu", "checkbox", "tab"].contains(kind) { label = UIElements.childText(el) }
                     if label.isEmpty { label = str(12) ?? "" }
                 }
-                func short(_ s: String) -> String { let t = textLimit > 10_000 ? s : s.replacingOccurrences(of: "\n", with: " ⏎ "); return t.count > textLimit ? t.prefix(textLimit) + "…(\(t.count) characters)" : t }
+                func short(_ s: String) -> String {
+                    // Icon fonts draw their pictures with private characters: noise in a list.
+                    let s = s.unicodeScalars.contains(where: { (0xE000...0xF8FF).contains($0.value) && $0.value != 0xF8FF }) ? String(String.UnicodeScalarView(s.unicodeScalars.filter { !(0xE000...0xF8FE).contains($0.value) })).trimmingCharacters(in: CharacterSet(charactersIn: " ·")) : s
+                    let t = textLimit > 10_000 ? s : s.replacingOccurrences(of: "\n", with: " ⏎ "); return t.count > textLimit ? t.prefix(textLimit) + "…(\(t.count) characters)" : t }
                 label = short(label); value = short(value)
                 // The text inside a button or link repeats its name; pictures without a name say nothing.
                 let repeats = text && !parentLabel.isEmpty && (parentLabel.hasPrefix(label.prefix(60)) || parentLabel.contains(" · ") && " · \(parentLabel) · ".contains(" · \(label) · "))
@@ -178,12 +183,23 @@ public final class AXTree: @unchecked Sendable {
 
     /// A list or table row as one line, its name first: "one.txt · Today at 14:37 · 6 bytes · Plain Text".
     static func rowText(_ row: AXUIElement) -> String {
+        // A spreadsheet (Numbers): "Row 2: B 1 · C 2 · D 45, Formula result". Its cells hold their value as a description.
+        if let d = [kAXDescriptionAttribute, kAXValueAttribute, kAXTitleAttribute].lazy.compactMap({ UIElements.attr(row, $0) as? String }).first(where: { $0.hasPrefix("Row ") }) {
+            let cells = ((UIElements.attr(row, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60).enumerated().compactMap { i, c -> String? in
+                var t = (UIElements.attr(c, kAXValueAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UIElements.attr(c, kAXDescriptionAttribute) as? String ?? ""
+                for h in ["Column header cell", "Row header cell"] { t = t.replacingOccurrences(of: ", " + h, with: "").replacingOccurrences(of: h, with: "") }
+                t = t.trimmingCharacters(in: CharacterSet(charactersIn: ", "))
+                let column = i < 26 ? String(UnicodeScalar(UInt8(65 + i))) : "A" + String(UnicodeScalar(UInt8(65 + (i - 26) % 26)))
+                return t.isEmpty ? nil : "\(column) \(t)"
+            }
+            return cells.isEmpty ? "" : d + ": " + cells.joined(separator: " · ")
+        }
         var queue = [row], i = 0, names: [String] = [], rest: [String] = []
         while i < queue.count, i < 60, names.count + rest.count < 14 {
             let e = queue[i]; i += 1
             let role = UIElements.attr(e, kAXRoleAttribute) as? String ?? ""
             if i > 1, role == "AXRow" { continue }   // rows folded out below this one
-            if role == "AXStaticText" || role == "AXTextField", let t = (UIElements.attr(e, kAXValueAttribute) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t != "--" {
+            if role == "AXStaticText" || role == "AXTextField" || role == "AXCell", let t = (UIElements.attr(e, kAXValueAttribute) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t != "--" {
                 if role == "AXTextField" { names.append(t) } else { rest.append(t) }
             }
             queue += (UIElements.attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
@@ -192,11 +208,12 @@ public final class AXTree: @unchecked Sendable {
     }
 
     /// The parts of a window with this subrole, not looking inside a match. For macOS's own notification banners.
-    static func parts(of root: AXUIElement, where test: (String) -> Bool, deadline: Date) -> [AXUIElement] {
+    static func parts(of root: AXUIElement, where test: (String) -> Bool, deadline: Date, role: String? = nil) -> [AXUIElement] {
         var queue = [root], i = 0, out: [AXUIElement] = []
         while i < queue.count, i < 600, Date() < deadline {
             let e = queue[i]; i += 1
-            if test(UIElements.attr(e, kAXSubroleAttribute) as? String ?? "") { out.append(e); continue }
+            if let role { if UIElements.attr(e, kAXRoleAttribute) as? String == role { return [e] } }
+            else if test(UIElements.attr(e, kAXSubroleAttribute) as? String ?? "") { out.append(e); continue }
             queue += (UIElements.attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
         }
         return out
@@ -227,7 +244,8 @@ public final class AXTree: @unchecked Sendable {
             let controls = hits.filter { $0.role != "text" && $0.role != "heading" && $0.role != "image" }
             return controls.isEmpty ? hits : controls
         }
-        return []
+        // A text box known only by what's in it (Keynote: "Presentation Title").
+        return items.filter { fields.contains($0.role) && PlanAhead.norm($0.value) == want }
     }
 
     /// The unnamed control right after its caption: Zen lists a dropdown only by its current choice.
