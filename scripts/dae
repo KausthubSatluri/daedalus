@@ -3,14 +3,14 @@
 
 Read (works for windows behind others; no screenshot, no mouse):
   dae state                              front app, windows on each screen, last input
-  dae look [APP] [--find WORDS] [--controls] [--all] [--where] [--window TITLE]    numbered elements
+  dae look [APP] [--find WORDS] [--controls] [--all] [--where] [--window TITLE]    elements, numbered e12
   dae read [APP] [--window TITLE] [--visible] [--main] [--limit 20000]    only the words, also what's scrolled out of
                                          view; --main: a web page without its menus
   dae shot [APP] [--area X Y W H] [--scale 2] [--to FILE]    picture of one window, an area or the screen; prints its path
 Do (prints what changed):
-  dae press ID | "NAME" [APP] [--role button] [--mouse|--double|--right] [--action AXShowMenu] [--sure]
-  dae set ID|"NAME" "TEXT" [APP]         fill a field at once
-  dae type "TEXT" [APP] [--into ID]      real typing; line breaks never send
+  dae press e12 | "NAME" [APP] [--role button] [--mouse|--double|--right] [--action AXShowMenu] [--sure]
+  dae set e12|"NAME" "TEXT" [APP]         fill a field at once
+  dae type "TEXT" [APP] [--into e12]      real typing; line breaks never send
   dae key cmd+s [APP]    dae menu APP File "New Note"    dae open APP|URL    dae quit APP
   dae click X Y    dae act '{"scroll":[x,y,-10]}' [APP]    dae system "volume 20%"
 Wait and watch:
@@ -21,7 +21,7 @@ Hand over a whole task to Daedalus's own model (costs its quota):
 Several in one go (stops at the first failure):  dae batch '[{"do":"menu","app":"Notes","path":["File","New Note"]}, ...]'
 --sure is needed for anything that may send, buy or delete. --quiet skips the report of changes. --back returns to the app that was in front. --json prints the raw reply.
 Exit code: 0 done, 1 failed, 2 Daedalus isn't reachable, 3 timed out, 4 needs --sure."""
-import json, os, socket, sys
+import json, os, re, socket, sys
 
 SOCK = os.path.expanduser("~/Library/Application Support/Altitude/control.sock")
 FLAGS = {"controls", "raw", "main", "all", "where", "visible", "mouse", "double", "right", "sure", "quiet", "back", "change", "json"}
@@ -43,6 +43,7 @@ def parse(argv):
                     i += 1
                     if i >= len(argv): sys.exit(f"--{k} needs a value")
                     v = argv[i]
+                if k == "into": v = v.lstrip("e")
                 try: o[k] = float(v) if k in NUMBERS else v
                 except ValueError: sys.exit(f"--{k} needs a number, not {v}")
             else: sys.exit(f"unknown option --{k}; see dae --help")
@@ -55,6 +56,7 @@ def request(cmd, o, rest):
     def need(n, how):
         if len(rest) < n: sys.exit(f"usage: dae {how}")
     o["do"] = cmd
+    if cmd == "look" and "limit" in o: o["max"] = o.pop("limit")
     def app(at):
         if len(rest) > at: o.setdefault("app", rest[at])
         if len(rest) > at + 1: sys.exit(f"too many words after {cmd}: {rest[at + 1:]} (quote names with spaces)")
@@ -62,7 +64,7 @@ def request(cmd, o, rest):
     elif cmd in ("state", "stop"): pass
     elif cmd in ("press", "set"):
         need(2 if cmd == "set" else 1, cmd + (' ID|"NAME" "TEXT" [APP]' if cmd == "set" else ' ID|"NAME" [APP]'))
-        o.update({"id": int(rest[0])} if rest[0].isdigit() else {"name": rest[0]})
+        o.update({"id": int(rest[0][1:])} if re.fullmatch(r"e\d+", rest[0]) else {"name": rest[0]})
         if cmd == "set": o["text"] = rest[1]
         app(2 if cmd == "set" else 1)
     elif cmd in ("type", "key"): need(1, cmd + " TEXT [APP]"); o.update(do="act", action={cmd: rest[0]}); app(1)

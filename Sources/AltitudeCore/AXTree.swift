@@ -13,9 +13,9 @@ public final class AXTree: @unchecked Sendable {
         let element: AXUIElement
         var limit = 160
 
-        /// One line for a model: `12 button "Save" disabled`.
+        /// One line for a model: `e12 button "Save" disabled`. The "e" keeps numbers apart from names: Calculator has a button called 7.
         public var line: String {
-            var s = "\(id) \(role)"
+            var s = "e\(id) \(role)"
             if !label.isEmpty { s += " \"\(label)\"" }
             if !value.isEmpty { s += " = \"\(value)\"" }
             if disabled { s += " disabled" }
@@ -42,7 +42,8 @@ public final class AXTree: @unchecked Sendable {
     private let lock = NSLock()
     private var ids: [Key: Int] = [:]
     private var seen: [Int: Item] = [:]
-    private var next = 1
+    /// Starts somewhere else at every launch, so a number from before a restart can't mean another element now.
+    private var next = Int(Date().timeIntervalSince1970) % 9000 * 100 + 1000
 
     private func number(_ el: AXUIElement) -> Int {
         lock.withLock {
@@ -154,7 +155,9 @@ public final class AXTree: @unchecked Sendable {
                 // The text inside a button or link repeats its name; pictures without a name say nothing.
                 let repeats = text && !parentLabel.isEmpty && (parentLabel.hasPrefix(label.prefix(60)) || parentLabel.contains(" · ") && " · \(parentLabel) · ".contains(" · \(label) · "))
                 let empty = label.isEmpty && value.isEmpty && !Self.fields.contains(kind) && kind != "password field"
-                if !repeats, !empty {
+                // A table's cells are fields too: the row already says what they hold. One being edited is listed.
+                let fixed = kind == "field" && label.isEmpty && !value.isEmpty && (v[10] as? Bool) != true && " · \(parentLabel) · ".contains(" · \(value) · ")
+                if !repeats, !empty, !fixed {
                     let item = Item(id: number(el), role: kind, label: label, value: value, depth: depth, frame: f,
                                     disabled: (v[9] as? Bool) == false && !text && kind != "row", focused: (v[10] as? Bool) == true && !text, selected: (v[11] as? Bool) == true, element: el, limit: textLimit)
                     lock.withLock { seen[item.id] = item }
@@ -173,7 +176,7 @@ public final class AXTree: @unchecked Sendable {
     /// A list or table row as one line, its name first: "one.txt · Today at 14:37 · 6 bytes · Plain Text".
     static func rowText(_ row: AXUIElement) -> String {
         var queue = [row], i = 0, names: [String] = [], rest: [String] = []
-        while i < queue.count, i < 60, names.count + rest.count < 8 {
+        while i < queue.count, i < 60, names.count + rest.count < 14 {
             let e = queue[i]; i += 1
             let role = UIElements.attr(e, kAXRoleAttribute) as? String ?? ""
             if i > 1, role == "AXRow" { continue }   // rows folded out below this one
@@ -213,9 +216,11 @@ public final class AXTree: @unchecked Sendable {
     public static func pick(_ name: String, in items: [Item]) -> [Item] {
         let want = PlanAhead.norm(name)
         guard !want.isEmpty else { return [] }
+        var tries = 0
         for test in [{ $0 == want }, { $0.hasPrefix(want + " · ") }, { $0.hasPrefix(want) }, { $0.contains(want) }] as [(String) -> Bool] {
             let hits = items.filter { test(PlanAhead.norm($0.label)) }
-            if hits.isEmpty { continue }
+            tries += 1
+            if hits.isEmpty { if want.count < 3, tries == 2 { return [] }; continue }   // "7" isn't "7871-1b7a.pdf"
             let controls = hits.filter { $0.role != "text" && $0.role != "heading" && $0.role != "image" }
             return controls.isEmpty ? hits : controls
         }
@@ -247,6 +252,10 @@ public final class AXTree: @unchecked Sendable {
             }
             return .no("it can't do \(wanted), only: \(own.joined(separator: ", "))")
         }
+        // Finder's sidebar only goes somewhere when it's clicked; selecting a row there just highlights it.
+        if item.role == "row", let list = UIElements.attr(el, kAXParentAttribute), UIElements.attr(list as! AXUIElement, kAXDescriptionAttribute) as? String == "sidebar", let f = UIElements.frame(el), f.width > 0 {
+            return .click(CGPoint(x: f.midX, y: f.midY))
+        }
         if item.role == "row" {
             if AXUIElementSetAttributeValue(el, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success, (UIElements.attr(el, kAXSelectedAttribute) as? Bool) == true { return .ok(how: "selected") }
         }
@@ -271,10 +280,10 @@ public final class AXTree: @unchecked Sendable {
         var values: CFArray?
         AXUIElementSetMessagingTimeout(item.element, 1)
         guard AXUIElementCopyMultipleAttributeValues(item.element, [kAXRoleAttribute] as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-              (values as? [AnyObject])?.first is String else { return "\(item.id) (\(item.label.prefix(40))) is gone: look again" }
+              (values as? [AnyObject])?.first is String else { return "e\(item.id) (\(item.label.prefix(40))) is gone: look again" }
         let (now, _) = walk(item.element, clip: nil, max: 1, deadline: Date() + 1, textLimit: item.limit, includeRoot: true)
         guard let n = now.first, n.id == item.id else { return nil }
-        return n.label == item.label ? nil : "\(item.id) was \"\(item.label.prefix(40))\" and is now \"\(n.label.prefix(40))\": check, then press it again"
+        return n.label == item.label ? nil : "e\(item.id) was \"\(item.label.prefix(40))\" and is now \"\(n.label.prefix(40))\": check, then press it again"
     }
 
     /// Puts text in a field without typing. Returns why not, or nil once it reads back the same.
@@ -286,9 +295,15 @@ public final class AXTree: @unchecked Sendable {
         let new: CFTypeRef = old is NSNumber && !(old is String) ? (Double(text).map { $0 as CFNumber } ?? text as CFString) : text as CFString
         var can: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &can) == .success, can.boolValue else { return "its value can't be set directly" }
-        // Focus only when it won't work without: focusing a field brings some apps (Safari) to the front.
-        for focus in [false, true] {
-            if focus { AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue); Thread.sleep(forTimeInterval: 0.05) }
+        // On a web page always focus first: Safari puts the text in whichever field has the focus, not in this one.
+        // Elsewhere only when it won't work without, since it can bring the app to the front.
+        for focus in Self.inWebPage(el) ? [true] : [false, true] {
+            if focus {
+                AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                for _ in 0..<10 where (UIElements.attr(el, kAXFocusedAttribute) as? Bool) != true { Thread.sleep(forTimeInterval: 0.03) }
+                // Not focused: the text could land in another field, so better none at all.
+                if Self.inWebPage(el), Self.fields.contains(item.role), (UIElements.attr(el, kAXFocusedAttribute) as? Bool) != true { return "it can't be focused: click it and type instead" }
+            }
             guard AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, new) == .success else { if focus { return "it refused the new value" }; continue }
             for _ in 0..<8 {
                 let now = UIElements.attr(el, kAXValueAttribute)
@@ -299,6 +314,18 @@ public final class AXTree: @unchecked Sendable {
         }
         if let e = step(el, to: Double(text)) { return e.isEmpty ? nil : e }
         return "it took the value but shows \"\((UIElements.attr(el, kAXValueAttribute).map { "\($0)" } ?? "").prefix(80))\""
+    }
+
+    static func inWebPage(_ el: AXUIElement) -> Bool {
+        var up = el
+        for _ in 0..<60 {
+            guard let p = UIElements.attr(up, kAXParentAttribute) else { return false }
+            up = p as! AXUIElement
+            let role = UIElements.attr(up, kAXRoleAttribute) as? String
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" || role == "AXApplication" { return false }
+        }
+        return false
     }
 
     /// Web sliders and date parts ignore a value but can be stepped up and down. "" when it got there, nil when it can't be stepped.
@@ -321,7 +348,7 @@ public final class AXTree: @unchecked Sendable {
     public static func difference(_ a: [Item], _ b: [Item], limit: Int = 60) -> [String] {
         let old = Dictionary(a.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x }), new = Dictionary(b.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
         // Web pages rebuild parts of themselves: the same line under another number isn't a change.
-        func bare(_ i: Item) -> String { String(i.line.drop { $0.isNumber }) }
+        func bare(_ i: Item) -> String { String(i.line.drop { $0 != " " }) }
         var gone = a.filter { new[$0.id] == nil }, came = b.filter { old[$0.id] == nil }
         let rebuilt = Set(gone.map(bare)).intersection(came.map(bare))
         gone.removeAll { rebuilt.contains(bare($0)) }; came.removeAll { rebuilt.contains(bare($0)) }

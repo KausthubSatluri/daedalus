@@ -32,16 +32,17 @@ def number(app, name, role, *more):
     for line in dae("look", app, "--find", name, *more).get("text", "").split("\n"):
         w = line.split(" ", 2)
         if len(w) > 1 and line.split(" ", 1)[1].startswith(role + " "): return w[0]
-    return "0"
+    return "e0"
 
 
 def calculator():
     was = subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode == 0
     subprocess.run(["open", "-g", "-a", "Calculator"]); dae("wait", "Calculator", "--text", "Equals", "--timeout", "8")
+    for name in ("Clear", "All Clear"): dae("press", name, "Calculator", "--role", "button", "--quiet")   # which one it is depends on what's shown
     steps = [{"do": "press", "app": "Calculator", "name": n, "role": "button", "quiet": True} for n in ("1", "2", "Multiply", "9", "Equals")]
     t = time.time(); r = dae("batch", json.dumps(steps)); took = time.time() - t
     shown = dae("read", "Calculator").get("text", "")
-    check(r["ok"] and "108" in shown, "Calculator: 12 x 9 is 108", r)
+    check(r["ok"] and "\n108\n" in shown, "Calculator: 12 x 9 is 108", r)
     check(took < 1.5, f"Calculator: five presses in {took:.2f} s", took)
     if not was: osa('tell application "Calculator" to quit')
 
@@ -51,7 +52,7 @@ def textedit():
     before = int(osa('tell application "TextEdit" to count documents') or 0)
     r = dae("menu", "TextEdit", "File", "New"); check(r["ok"], "TextEdit: File > New", r)
     text = "Dae check 42\nsecond line, ünï 🙂"
-    n = next((l.split()[0] for l in dae("look", "TextEdit")["text"].split("\n") if " text area" in l), "0")
+    n = next((l.split()[0] for l in dae("look", "TextEdit")["text"].split("\n") if " text area" in l), "e0")
     r = dae("set", n, text); got = osa('tell application "TextEdit" to get text of front document')
     check(r["ok"] and got == text, "TextEdit: text set exactly", (r, got))
     if got == text:   # only ever closes the document it made
@@ -67,7 +68,11 @@ def finder():
     r = dae("wait", "Finder", "--window", name, "--text", "late.txt", "--timeout", "10"); check(r["ok"], "Finder: waits for a file that appears", r)
     r = dae("press", "file1.txt", "Finder", "--window", name); picked = osa('tell application "Finder" to get name of (item 1 of (get selection))')
     check(r["ok"] and picked == "file1.txt", "Finder: selects a file", (r, picked))
-    osa(f'tell application "Finder" to close (every window whose name is "{name}")'); shutil.rmtree(d)
+    # Its own window, by number, and before the folder goes: one deleted under an open window leaves it showing /tmp.
+    win = osa(f'tell application "Finder" to get id of (first Finder window whose name is "{name}")')
+    if win.isdigit(): osa(f'tell application "Finder" to close Finder window id {win}')
+    check(win.isdigit() and name not in osa('tell application "Finder" to get name of every window'), "Finder: its window closed again", win)
+    shutil.rmtree(d)
 
 
 def safari():
@@ -98,7 +103,8 @@ def safari():
 
 
 def errors():
-    r = dae("press", "99999999"); check(r["code"] == 1 and "look first" in r["error"], "unknown number", r)
+    r = dae("press", "7", "Finder"); check("look first" not in r.get("error", "look first"), "a name that is a number isn't an element number", r)
+    r = dae("press", "e99999999"); check(r["code"] == 1 and "look first" in r["error"], "unknown number", r)
     r = dae("look", "No Such App"); check(r["code"] == 1 and "isn't running" in r["error"], "app that isn't running", r)
     r = dae("wait", "Finder", "--text", "zzqqzz", "--timeout", "1"); check(r["code"] == 3, "a wait that runs out", r)
     r = dae("system", "battery"); check(r["ok"] and "%" in r["text"], "instant facts", r)

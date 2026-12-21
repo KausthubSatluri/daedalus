@@ -321,7 +321,7 @@ public final class ControlServer: @unchecked Sendable {
             let lines = now.items.map(\.line), t = Date().timeIntervalSince(start)
             if lines != last || now.window != before.window && changedAt == nil { changedAt = t; last = lines }
             else if let c = changedAt, t - c > 0.2 { break }
-            else if changedAt == nil, t > 0.7 { break }
+            else if changedAt == nil, t > (r.s("do") == "menu" ? 1.2 : 0.7) { break }
         }
         var out: [String] = []
         if now.window != before.window { out.append("window is now: \(now.window.isEmpty ? "(untitled)" : now.window)") }
@@ -335,7 +335,7 @@ public final class ControlServer: @unchecked Sendable {
     /// The element meant: by number, or by name in the window as it is now.
     private func target(_ r: Request) async -> (AXTree.Item?, pid_t, AXTree.Look, Reply?) {
         if let n = r.n("id").map(Int.init) {
-            guard let i = AXTree.shared.remembered(n) else { return (nil, 0, .init(), .no("no element \(n): look first")) }
+            guard let i = AXTree.shared.remembered(n) else { return (nil, 0, .init(), .no("no element e\(n) (Daedalus may have restarted): look first")) }
             var pid: pid_t = 0; AXUIElementGetPid(i.element, &pid)
             if let c = AXTree.shared.changed(i) { return (nil, pid, .init(), .no(c)) }
             return (i, pid, look(r, pid), nil)
@@ -370,6 +370,7 @@ public final class ControlServer: @unchecked Sendable {
             let was = r.b("back") ? NSWorkspace.shared.frontmostApplication : nil
             defer { if let was, was.processIdentifier != pid { Task { _ = await Self.bringForward(was.processIdentifier) } } }
             _ = await Self.bringForward(pid)
+            if let w = UIElements.attr(i.element, kAXWindowAttribute) { AXUIElementPerformAction(w as! AXUIElement, kAXRaiseAction as CFString); try? await Task.sleep(nanoseconds: 150_000_000) }   // from behind the app's other windows
             let now = UIElements.frame(i.element).map { CGPoint(x: $0.midX, y: $0.midY) } ?? at
             if !UIElements.isReachable(UIElement(role: i.role, label: i.label, frame: UIElements.frame(i.element) ?? i.frame)) { return .no("\(i.line): something covers it, so nothing was clicked") }
             if let e = await perform([r.b("double") ? "double" : r.b("right") ? "right" : "click": [now.x, now.y]]) { return .no(e) }
@@ -382,8 +383,14 @@ public final class ControlServer: @unchecked Sendable {
         let (found, pid, before, no) = await target(r)
         guard let i = found else { return no! }
         if let why = Self.onlyThePerson(label: i.label, role: i.role, bundle: Self.bundle(pid), window: before.window) { return .no("not done: \(why)") }
-        if let why = AXTree.shared.set(i, text) { return .no("\(i.line): \(why)") }
-        return .ok("set \(i.id)\n" + (r.b("quiet") ? "" : await after(before, r, pid)))
+        let was = NSWorkspace.shared.frontmostApplication, why = AXTree.shared.set(i, text)
+        // Focusing a field on a page can bring its browser forward, a moment later: go back to where the user was.
+        if let was, was.processIdentifier != pid {
+            for _ in 0..<6 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { try? await Task.sleep(nanoseconds: 50_000_000) }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { _ = await Self.bringForward(was.processIdentifier) }
+        }
+        if let why { return .no("\(i.line): \(why)") }
+        return .ok("set \(i.line)\n" + (r.b("quiet") ? "" : await after(before, r, pid)))
     }
 
     /// The agent's own actions. With `app`, that app is brought to the front first, so keys can't land in another one.
@@ -441,14 +448,14 @@ public final class ControlServer: @unchecked Sendable {
     private func waitFor(_ r: Request) async -> Reply {
         let limit = r.n("timeout") ?? 30, start = Date()
         guard r.s("text") != nil || r.s("gone") != nil || r.s("title") != nil || r.b("change") else { return .no("wait needs text, gone, title or change") }
-        var first: [String]?
+        var first: [String]?, wasThere = false
         while !Task.isCancelled {
             if let (pid, _) = await find(r) {
                 let l = look(r, pid, max: 4000)
                 func has(_ s: String) -> AXTree.Item? { let q = s.lowercased(); return l.items.first { $0.label.lowercased().contains(q) || $0.value.lowercased().contains(q) } }
                 let took = String(format: "after %.1f s", Date().timeIntervalSince(start))
                 if let s = r.s("text"), let i = has(s) { return .ok("\(took): \(i.line)") }
-                if let s = r.s("gone"), !l.items.isEmpty, l.cut == nil, has(s) == nil { return .ok("\(took): \"\(s)\" is gone") }
+                if let s = r.s("gone"), !l.items.isEmpty, l.cut == nil { if has(s) != nil { wasThere = true } else { return .ok(wasThere ? "\(took): \"\(s)\" is gone" : "\"\(s)\" isn't there, and wasn't when this began", ["was_there": wasThere]) } }
                 if let s = r.s("title")?.lowercased(), let t = l.windows.first(where: { $0.lowercased().contains(s) }) { return .ok("\(took): window \(t)") }
                 if r.b("change") {
                     let lines = l.items.map(\.line)
