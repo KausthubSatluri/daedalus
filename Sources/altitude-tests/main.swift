@@ -1447,6 +1447,11 @@ do {
     check(unsure(["key": "cmd+return"], nil, nil, nil) && unsure(["key": "Cmd + Shift + D"], nil, nil, nil), "control: shortcuts that send")
     check(unsure(["key": "cmd+delete"], nil, nil, nil) && unsure(["key": "cmd+option+backspace"], nil, nil, nil), "control: shortcuts that delete")
     check(!unsure(["key": "cmd+s"], nil, nil, nil) && !unsure(["key": "backspace"], nil, nil, nil), "control: ordinary keys")
+    let person = { (l: String?, r: String?, b: String, w: String) in ControlServer.onlyThePerson(label: l, role: r, bundle: b, window: w) != nil }
+    check(person("Allow", "button", "com.apple.UserNotificationCenter", "") && person("Don’t Allow", "button", "com.apple.UserNotificationCenter", "") && person(nil, nil, "com.apple.SecurityAgent", ""), "control: never answers permission prompts")
+    check(person("Allow once", "button", "com.anthropic.claudefordesktop", "Claude") && !person("New session", "button", "com.anthropic.claudefordesktop", "Claude"), "control: never approves for Claude")
+    check(person("Daedalus", "switch", "com.apple.systempreferences", "Accessibility") && person("Firewall", "switch", "com.apple.systempreferences", "Firewall"), "control: never changes security settings")
+    check(!person("Dark", "option", "com.apple.systempreferences", "Appearance") && !person("Accessibility", "row", "com.apple.systempreferences", "Accessibility"), "control: other settings are fine")
     var a = ControlServer.Snapshot(), b = ControlServer.Snapshot()
     a.apps = ["Finder", "Notes"]; b.apps = ["Finder", "Mail"]; a.front = "Finder"; b.front = "Mail"
     a.windows = [1: "Finder — A", 2: "Notes — B"]; b.windows = [1: "Finder — C", 3: "Mail — Inbox"]

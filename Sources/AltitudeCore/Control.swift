@@ -254,6 +254,7 @@ public final class ControlServer: @unchecked Sendable {
                 agent.input.keyTarget = await agent.input.agentKeyTarget()
                 if agent.input.focusIsSecure() { return "that's a password field: the person types those" }
             }
+            if let why = Self.hitsPrompt(one) { return "not done: \(why)" }
             let work = Task { try await agent.perform(one, frame: frame) }
             // It waits while the user moves the mouse or types: not for ever.
             let limit = Task { try await Task.sleep(nanoseconds: 20_000_000_000); work.cancel() }
@@ -272,6 +273,39 @@ public final class ControlServer: @unchecked Sendable {
         if let k = (a["key"] as? String)?.lowercased().replacingOccurrences(of: " ", with: "") {
             if ["return", "enter"].contains(k), let bundle, chats.contains(bundle) { return "return sends the message in this app" }
             if ["cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+shift+backspace", "cmd+option+delete", "cmd+option+backspace"].contains(k) { return "\(k) deletes things" }
+        }
+        return nil
+    }
+    /// macOS's own permission and password prompts.
+    static let prompts: Set<String> = ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent",
+                                       "com.apple.coreservices.uiagent", "com.apple.AuthenticationServices.Helper"]
+    /// What only the person at the Mac may decide, whatever the caller says: an agent could otherwise give itself permissions.
+    public static func onlyThePerson(label: String?, role: String?, bundle: String?, window: String) -> String? {
+        guard let bundle else { return nil }
+        if prompts.contains(bundle) { return "this is a permission or password prompt: only the person at the Mac answers those" }
+        let l = PlanAhead.norm(label ?? "")
+        if bundle == "com.anthropic.claudefordesktop" || bundle == "dev.altitude.Altitude", ["allow", "approve", "yes, allow", "always allow", "bypass", "accept"].contains(where: l.hasPrefix) { return "approving an agent's request is up to the person" }
+        if ["com.apple.systempreferences", "com.apple.Settings"].contains(bundle), ["switch", "checkbox", "button"].contains(role ?? ""),
+           ["privacy & security", "accessibility", "screen & system audio recording", "screen recording", "full disk access", "automation", "input monitoring", "app management", "developer tools", "filevault", "firewall", "lock screen", "touch id & password"].contains(PlanAhead.norm(window)),
+           role != "button" || ["allow", "open anyway", "turn off", "turn on", "add", "remove", "change"].contains(where: l.hasPrefix) { return "security settings are up to the person" }
+        return nil
+    }
+    private static func bundle(_ pid: pid_t) -> String? { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+    /// Keys go to a prompt when it has the keyboard, and a click to whatever is on top there.
+    private static func hitsPrompt(_ a: [String: Any]) -> String? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.3)
+        func owner(_ e: AnyObject?) -> String? { guard let e, CFGetTypeID(e) == AXUIElementGetTypeID() else { return nil }; var p: pid_t = 0; AXUIElementGetPid(e as! AXUIElement, &p); return bundle(p) }
+        if a["key"] != nil || a["type"] != nil || a["hold"] != nil { return onlyThePerson(label: nil, role: nil, bundle: owner(UIElements.attr(system, kAXFocusedApplicationAttribute)), window: "") }
+        for k in ["click", "double", "right", "drag", "path"] {
+            let n = Agent.nums(a[k]); guard n.count >= 2 else { continue }
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(system, Float(n[0]), Float(n[1]), &hit) == .success, let hit else { continue }
+            var root: AXUIElement? = UIElements.attr(hit, kAXWindowAttribute).map { $0 as! AXUIElement }
+            defer { root = nil }
+            let label = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { UIElements.attr(hit, $0) as? String }.first { !$0.isEmpty } ?? UIElements.childText(hit)
+            let role = UIElements.attr(hit, kAXSubroleAttribute) as? String == "AXSwitch" ? "switch" : UIElements.roles[UIElements.attr(hit, kAXRoleAttribute) as? String ?? ""]
+            if let why = onlyThePerson(label: label, role: role, bundle: owner(hit), window: root.map(AXTree.title) ?? "") { return why }
         }
         return nil
     }
@@ -323,6 +357,7 @@ public final class ControlServer: @unchecked Sendable {
     private func press(_ r: Request) async -> Reply {
         let (found, pid, before, no) = await target(r)
         guard let i = found else { return no! }
+        if let why = Self.onlyThePerson(label: i.label, role: i.role, bundle: Self.bundle(pid), window: before.window) { return .no("not done: \(why)") }
         if i.disabled { return .no("\(i.line): it's greyed out") }
         if !r.b("sure"), let why = Self.needsSure(["press": 1], label: i.label, role: i.role, bundle: nil) { return Self.unsure(why) }
         var how = "clicked"
@@ -346,6 +381,7 @@ public final class ControlServer: @unchecked Sendable {
         guard let text = r.o["text"] as? String else { return .no("set needs text") }
         let (found, pid, before, no) = await target(r)
         guard let i = found else { return no! }
+        if let why = Self.onlyThePerson(label: i.label, role: i.role, bundle: Self.bundle(pid), window: before.window) { return .no("not done: \(why)") }
         if let why = AXTree.shared.set(i, text) { return .no("\(i.line): \(why)") }
         return .ok("set \(i.id)\n" + (r.b("quiet") ? "" : await after(before, r, pid)))
     }
