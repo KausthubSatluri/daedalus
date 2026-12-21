@@ -204,7 +204,7 @@ public final class ControlServer: @unchecked Sendable {
         if let f = r.s("find")?.lowercased() { items = items.filter { $0.label.lowercased().contains(f) || $0.value.lowercased().contains(f) } }
         if r.b("controls") { items = items.filter { !["text", "heading", "image"].contains($0.role) } }
         let where_ = r.b("where")
-        var t = Self.heading(l) + "\n" + items.map { $0.line + (where_ ? " @\(Int($0.frame.midX)),\(Int($0.frame.midY))" : "") }.joined(separator: "\n")
+        var t = Self.heading(l) + "\n" + items.map { $0.line + (where_ && !$0.frame.isNull ? " @\(Int($0.frame.midX)),\(Int($0.frame.midY))" : "") }.joined(separator: "\n")
         if let c = l.cut { t += "\n(not complete: \(c))" }
         return .ok(t, ["count": items.count, "app": l.app, "window": l.window])
     }

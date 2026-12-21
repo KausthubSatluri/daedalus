@@ -118,14 +118,18 @@ public final class AXTree: @unchecked Sendable {
             if Date() > deadline { cut = "stopped after \(visited) elements: it answers slowly"; return }
             visited += 1
             var values: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(el, Self.names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let v = values as? [AnyObject], v.count == Self.names.count else { return }
+            var v: [AnyObject] = []
+            if AXUIElementCopyMultipleAttributeValues(el, Self.names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success, let all = values as? [AnyObject], all.count == Self.names.count { v = all }
+            else {   // some (Numbers' tables) refuse to be asked everything at once
+                guard UIElements.attr(el, kAXRoleAttribute) != nil else { return }
+                v = Self.names.map { UIElements.attr(el, $0) ?? NSNull() }
+            }
             func str(_ i: Int) -> String? { (v[i] as? String).flatMap { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t } }
             let role = str(0) ?? "", sub = str(1) ?? ""
             var f = CGRect.null
             if CFGetTypeID(v[6]) == AXValueGetTypeID(), CFGetTypeID(v[7]) == AXValueGetTypeID() {
                 var p = CGPoint.zero, s = CGSize.zero
-                if AXValueGetValue(v[6] as! AXValue, .cgPoint, &p), AXValueGetValue(v[7] as! AXValue, .cgSize, &s) { f = CGRect(origin: p, size: s) }
+                if AXValueGetValue(v[6] as! AXValue, .cgPoint, &p), AXValueGetValue(v[7] as! AXValue, .cgSize, &s) { f = UIElements.real(CGRect(origin: p, size: s)) ?? .null }
             }
             if let only, sub == only { main.append(el); return }
             if let clip, !f.isNull, f.width > 0, f.height > 0, depth > 0, !f.intersects(clip) { return }
@@ -186,7 +190,7 @@ public final class AXTree: @unchecked Sendable {
         // A spreadsheet (Numbers): "Row 2: B 1 · C 2 · D 45, Formula result". Its cells hold their value as a description.
         if let d = [kAXDescriptionAttribute, kAXValueAttribute, kAXTitleAttribute].lazy.compactMap({ UIElements.attr(row, $0) as? String }).first(where: { $0.hasPrefix("Row ") }) {
             let cells = ((UIElements.attr(row, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60).enumerated().compactMap { i, c -> String? in
-                var t = (UIElements.attr(c, kAXValueAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UIElements.attr(c, kAXDescriptionAttribute) as? String ?? ""
+                var t = (UIElements.attr(c, kAXValueAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (UIElements.attr(c, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UIElements.attr(c, kAXDescriptionAttribute) as? String ?? ""
                 for h in ["Column header cell", "Row header cell"] { t = t.replacingOccurrences(of: ", " + h, with: "").replacingOccurrences(of: h, with: "") }
                 t = t.trimmingCharacters(in: CharacterSet(charactersIn: ", "))
                 let column = i < 26 ? String(UnicodeScalar(UInt8(65 + i))) : "A" + String(UnicodeScalar(UInt8(65 + (i - 26) % 26)))
@@ -225,7 +229,8 @@ public final class AXTree: @unchecked Sendable {
         func visit(_ e: AXUIElement, _ depth: Int) {
             guard out.count < limit, depth < 40 else { return }
             func s(_ k: String) -> String { (UIElements.attr(e, k) as? String).map { String($0.prefix(60)).replacingOccurrences(of: "\n", with: " ") } ?? "" }
-            out.append(String(repeating: " ", count: depth) + [s(kAXRoleAttribute), s(kAXSubroleAttribute), s(kAXTitleAttribute), s(kAXDescriptionAttribute), s(kAXValueAttribute)].filter { !$0.isEmpty }.joined(separator: " | "))
+            out.append(String(repeating: " ", count: depth) + [s(kAXRoleAttribute), s(kAXSubroleAttribute)].filter { !$0.isEmpty }.joined(separator: " | ") + [("title", kAXTitleAttribute), ("description", kAXDescriptionAttribute), ("value", kAXValueAttribute)].map { n, k in s(k).isEmpty ? "" : " | \(n): \(s(k))" }.joined()
+                + (UIElements.frame(e).map { " @\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? " no frame"))
             for k in (UIElements.attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { visit(k, depth + 1) }
         }
         visit(root, 0)

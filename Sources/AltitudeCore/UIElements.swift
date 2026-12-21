@@ -219,7 +219,7 @@ public enum UIElements {
             if CFGetTypeID(v[6]) == AXValueGetTypeID(), CFGetTypeID(v[7]) == AXValueGetTypeID() {
                 var p = CGPoint.zero, s = CGSize.zero
                 AXValueGetValue(v[6] as! AXValue, .cgPoint, &p); AXValueGetValue(v[7] as! AXValue, .cgSize, &s)
-                f = CGRect(origin: p, size: s)
+                f = real(CGRect(origin: p, size: s)) ?? .null
             }
             // Off-screen parts of a long page: skip the branch (its children are off-screen too, mostly).
             if !f.isNull, depth > 1, !f.intersects(visible) { continue }
@@ -355,11 +355,16 @@ public enum UIElements {
         return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
     }
 
+    /// Nil for a position that isn't a number, or is beyond any screen: Numbers' tables have those, and turning one into an Int crashes.
+    static func real(_ r: CGRect) -> CGRect? {
+        [r.origin.x, r.origin.y, r.width, r.height].allSatisfy { $0.isFinite && abs($0) < 1e7 } ? r : nil
+    }
+
     static func frame(_ el: AXUIElement) -> CGRect? {
         guard let p = attr(el, kAXPositionAttribute), let s = attr(el, kAXSizeAttribute),
               CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var o = CGPoint.zero, z = CGSize.zero
         AXValueGetValue(p as! AXValue, .cgPoint, &o); AXValueGetValue(s as! AXValue, .cgSize, &z)
-        return CGRect(origin: o, size: z)
+        return real(CGRect(origin: o, size: z))
     }
 }
