@@ -13,6 +13,10 @@ public struct Usage: Sendable {
     public var firstTokenSeconds: Double?
     /// The exact model the service says answered ("opus" → "claude-opus-5-5"); nil when it doesn't say.
     public var model: String?
+    /// The part of `output` spent on hidden thinking, when the service says.
+    public var thinking: Int?
+    /// What the request cost in dollars, when the service says (OpenRouter).
+    public var cost: Double?
     public init() {}
 }
 
@@ -39,11 +43,12 @@ public struct ChatClient: Sendable {
             for try await line in bytes.lines { body += line; if body.count > 2000 { break } }
             throw ProviderError(message: "\(config.name) HTTP \(http.statusCode): \(body.prefix(600))")
         }
-        var text = "", usage = Usage()
+        var text = "", usage = Usage(), raw: [String] = []
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { break }
+            if Self.rawLog != nil, text.isEmpty { raw.append(payload) }
             guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
             let delta = Self.parseDelta(obj, kind: config.kind, usage: &usage)
             if !delta.isEmpty {
@@ -52,8 +57,11 @@ public struct ChatClient: Sendable {
                 onDelta(delta)
             }
         }
+        // `ALTITUDE_RAW=<file>`: what the service really sent when a reply came out empty.
+        if text.isEmpty, let path = Self.rawLog { try? (raw.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
         return (text, usage)
     }
+    static let rawLog = ProcessInfo.processInfo.environment["ALTITUDE_RAW"]
 
     public static func parseDelta(_ o: [String: Any], kind: ProviderKind, usage: inout Usage) -> String {
         switch kind {
@@ -63,6 +71,8 @@ public struct ChatClient: Sendable {
                 usage.input = u["prompt_tokens"] as? Int ?? usage.input
                 usage.output = u["completion_tokens"] as? Int ?? usage.output
                 usage.cached = ((u["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int) ?? usage.cached
+                usage.thinking = ((u["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int) ?? usage.thinking
+                usage.cost = (u["cost"] as? NSNumber)?.doubleValue ?? usage.cost
             }
             let d = ((o["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any])
             return d?["content"] as? String ?? ""
@@ -102,17 +112,34 @@ public struct ChatClient: Sendable {
         case .openai:
             url = URL(string: base + "/chat/completions")!
             if let key { headers["Authorization"] = "Bearer \(key)" }
+            // "low" shrinks a screenshot to 512 px on these two: too small to read a button.
+            let detail = config.isOpenRouter || config.isDeepSeek ? "high" : "low"
             var msgs: [[String: Any]] = system.isEmpty ? [] : [["role": "system", "content": system]]
             for m in convo {
                 if let jpeg = m.jpeg, config.vision {
                     msgs.append(["role": m.role.rawValue, "content": [
                         ["type": "text", "text": m.text],
-                        ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString(), "detail": "low"]],
+                        ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString(), "detail": detail]],
                     ]])
                 } else { msgs.append(["role": m.role.rawValue, "content": m.text]) }
             }
             body = ["model": config.model, "messages": msgs, "stream": true, "max_tokens": maxTokens,
                     "temperature": temperature, "stream_options": ["include_usage": true]]
+            if let level = config.thinking, !level.isEmpty {
+                if level != "none" { body["max_tokens"] = maxTokens + 2048 }   // hidden thinking counts towards the limit
+                if config.isOpenRouter { body["reasoning"] = ["effort": level] }
+                else if config.isDeepSeek {
+                    body["thinking"] = ["type": level == "none" ? "disabled" : "enabled"]
+                    if level != "none" { body["reasoning_effort"] = level == "high" ? "high" : "low" }
+                } else { body["reasoning_effort"] = level }
+            }
+            // DeepSeek sometimes answers with a tool call nobody offered ("open" with nothing in it), which arrives as an empty reply:
+            // held to JSON it doesn't. Its API wants the word JSON in the prompt for that.
+            if config.isDeepSeek || (config.isOpenRouter && config.model.lowercased().hasPrefix("deepseek/")), system.contains("JSON") {
+                body["response_format"] = ["type": "json_object"]
+            }
+            // No fallback: a slower host answering instead would go unnoticed.
+            if config.isOpenRouter, let host = config.host, !host.isEmpty { body["provider"] = ["order": [host], "allow_fallbacks": false] as [String: Any] }
         case .anthropic:
             url = URL(string: base + "/messages")!
             if let key { headers["x-api-key"] = key }

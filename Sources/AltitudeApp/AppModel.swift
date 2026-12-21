@@ -74,6 +74,7 @@ final class AppModel: ObservableObject {
         agent?.settings = settings
         agent?.input.speed = settings.actionSpeed
         VoicePrint.threshold = Float(settings.voiceMatch)
+        MicKey.shared.update(self)
         if voiceSetup == nil { listener?.voice = settings.onlyMyVoice ? voicePrint : nil }
         if asleep, !settings.wakeByName { asleep = false; releaseVoice(); log("asleep: not listening") }
         else if !asleep, settings.wakeByName, ready { sleepUntilCalled() }
@@ -321,6 +322,7 @@ final class AppModel: ObservableObject {
             l.onRestart = { why in Task { @MainActor in self.log("voice: microphone reopened" + (why.map { " failed: \($0)" } ?? "")) } }
             l.onRequest = { rest in Task { @MainActor in self.heardFinal(rest) } }
             l.onWake = { rest in Task { @MainActor in self.wake(rest) } }
+            l.setMuted(muted)
             try l.start()
             listener = l; asleep = true
             watchMacSound()
@@ -438,10 +440,11 @@ final class AppModel: ObservableObject {
                     l.onPartial = { t in Task { @MainActor in self.hear(t, final: false) } }
                     l.onLevel = { v in Task { @MainActor in self.speakingLevel = v } }
                     l.onSpeaking = { s in Task { @MainActor in withAnimation(Motion.quick) { self.userSpeaking = s } } }
+                    l.setMuted(self.muted)
                     if let recording { try self.play(recording, into: l) } else { try l.start() }
                     self.listener = l
                     self.log("voice: listening with \(engine == .parakeet && Parakeet.installed ? "Parakeet" : l.live != nil ? "Apple live speech" : use.id) (backup: Whisper \(use.id))")
-                    withAnimation(Motion.quick) { self.voiceMode = true; self.muted = false; if !self.working { self.status = "Listening" } }
+                    withAnimation(Motion.quick) { self.voiceMode = true; if !self.working { self.status = self.muted ? "Muted" : "Listening" } }
                     if recording == nil { self.watchMacSound() }
                 } catch { self.show(reply: "Voice unavailable: \(error.localizedDescription)") }
             }
@@ -510,7 +513,17 @@ final class AppModel: ObservableObject {
 
     func releaseVoice() { listener?.stop(); listener = nil; whisper = nil; whisperID = nil; parakeet = nil }
 
-    func toggleMute() { muted.toggle(); listener?.setMuted(muted) }
+    /// The mute shortcut (⌃⌥M): the microphone stays open but nothing is heard, not even "Daedalus", until it's pressed again.
+    func toggleMute() {
+        withAnimation(Motion.quick) {
+            muted.toggle()
+            if muted { userSpeaking = false; speakingLevel = 0; heard = "" }
+            if !working { status = muted ? "Muted" : voiceMode ? "Listening" : "Ready" }
+        }
+        listener?.setMuted(muted)
+        log(muted ? "voice: muted" : "voice: unmuted")
+        NSSound(named: muted ? "Bottle" : "Tink")?.play()
+    }
 
     /// The send button / Return while you talk: your turn ends now. Esc: what you said this turn is dropped.
     func finishTurn() { log("voice: send pressed"); listener?.finish() }
@@ -599,12 +612,14 @@ final class AppModel: ObservableObject {
     }
 
     private var hotKey: HotKey?
-    /// (Re-)registers the global shortcut; returns false if another app already owns that combination.
+    private var muteHotKey: HotKey?
+    /// (Re-)registers the global shortcuts; returns false if another app already owns one of them.
     @discardableResult func registerHotKey() -> Bool {
-        hotKey = nil   // unregisters the old one
-        let hk = settings.hotkey
+        hotKey = nil; muteHotKey = nil   // unregisters the old ones
+        let hk = settings.hotkey, mk = settings.muteHotkey
         hotKey = HotKey(keyCode: hk.keyCode, modifiers: hk.modifiers) { Task { @MainActor in OverlayController.shared.toggle() } }
-        return hotKey != nil
+        if mk != hk { muteHotKey = HotKey(keyCode: mk.keyCode, modifiers: mk.modifiers) { Task { @MainActor in AppModel.shared.toggleMute() } } }
+        return hotKey != nil && (mk == hk || muteHotKey != nil)
     }
 
     func resetMemory() { settings.memory = [] }

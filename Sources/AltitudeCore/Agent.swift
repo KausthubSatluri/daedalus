@@ -257,7 +257,14 @@ public final class Agent: @unchecked Sendable {
 
     // MARK: Planner mode
 
-    var systemPrompt: String {
+    /// What the user said decides whether a message goes out: no question in between.
+    static let messages = "Messages and emails: the user's words decide what happens, so do exactly that and don't ask for an OK. "
+        + "SEND (\"send\", \"text him\", \"tell her\", \"message\", \"reply\", \"email them\", \"post\"): write it to the person they named and send it. "
+        + "DRAFT (\"draft\", \"write\", \"type\", \"prepare\", \"don't send\"): put the text in the message field and leave it there unsent; say it's ready. "
+        + "BRAINSTORM (\"what should I say\", \"ideas\", \"help me word\", \"brainstorm\"): give the wording in \"say\" only; type nothing. "
+        + "If they don't say which, draft it. Before sending, make sure the open conversation is the person they named."
+
+    public var systemPrompt: String {
         let norm = settings.active.usesNormalizedCoords
         let coordLine = norm
             ? "Coordinates are 0–1000 normalized (0,0 is top-left of this screenshot; 1000,1000 is bottom-right). One action per object:"
@@ -294,13 +301,14 @@ public final class Agent: @unchecked Sendable {
 
         {"style":{"text":"#hex","background":"#hex","size":15}} (restyles your on-screen replies)
         {"system":"volume 25%"} sets Mac controls directly and exactly (never drag their sliders or open Control Center for these): "volume 25%", "mute", "brightness 40%" (laptop screen), "keyboard backlight 50%", "turn on dark mode" / "night shift" / "true tone" / "bluetooth", "use the speakers", "pause the music", "next song", "set a timer for 10 minutes", "battery", "what time is it", "take a screenshot". You get the real result back next turn.
-        {"confirm":"question"} BEFORE sending a message or email, paying, or permanently deleting. {"remember":"fact about the user's preferences"} (only a lasting preference they state as one, never how to do a single request)
+        {"confirm":"question"} BEFORE paying or permanently deleting, never for a message or email. {"remember":"fact about the user's preferences"} (only a lasting preference they state as one, never how to do a single request)
         {"handoff":"what the person should do"} when the next step needs them: signing in, typing a password, a code sent to their phone, a human-verification check, or anything you tried twice without success. You continue after they press Continue.
         How to work:
         Browsers: to go to an address use {"open":"https://..."} (a new tab in the browser in front; open another browser first if they named it), not cmd+t and typing. cmd+t is an empty new tab, cmd+l edits the address, cmd+w to close a tab, cmd+[ / cmd+] for back/forward. Tabs may be hidden (a collapsed sidebar or compact mode): switch with ctrl+tab or cmd+1...9 instead of looking for them, and never click the app's Dock icon or open the browser again to get a new tab. To use a window that is behind another, just click it (Daedalus brings it forward first); don't use "window" on an app just to focus it. To switch to another app, use {"open":"App name"} (it brings that app forward); don't use cmd+tab, which picks whichever app was used last and often the wrong one with two screens. A small floating browser window over the main one (a link preview) hides new tabs, which open behind it: close it first (Escape or its close button). If a new tab still isn't visible, don't open another one. If cmd+w ever fails on a game canvas or embedded player, click outside the canvas (e.g. the sidebar or address bar) or click the tab's close button.
         Go straight to the result when an address can say it all, instead of filling in a page step by step: {"open":"https://www.google.com/maps/dir/?api=1&destination=Boston,+MA&travelmode=driving"} then {"wait":3} (add &origin= unless it's from here), {"open":"https://www.google.com/search?q=..."}, {"open":"https://www.youtube.com/results?search_query=..."}. For Apple's Maps app: {"open":"maps://?daddr=Boston,+MA&dirflg=d"} then {"wait":3}. A wait ends early, once what it waited for has appeared.
         Messages are the user's own words: type what they dictated, as them, with only misheard words, ums and taken-back words put right. Never add "written by Daedalus", "sent by Daedalus", a signature or any note about yourself, even if earlier messages had one, unless this request asks for it.
         Your work vs. the user's: when asked to make something new (a note, document, event, list, folder), create a new one first (cmd+n or the app's New button) and confirm it's empty before typing; never type into, rename or rearrange the user's existing notes, documents or files unless asked.
+        \(Self.messages)
         Closing and deleting: close or delete ONLY what the user named, nothing else; if unsure which one they mean, ask. Close tabs, windows, emails or notes ONE per step (click it or press its element, then cmd+w or delete), then look again: everything shifts after each close, so old positions now point at something else. To remove part of a text, never drag to select: click at its start, extend with shift+down / shift+end, check the highlighted selection on the next screenshot, then press backspace. If you closed or deleted the wrong thing, say so right away and undo it (cmd+z; cmd+shift+t reopens a closed tab).
         Mission Control: open it with {"open":"Mission Control"} (once; it toggles) and close it with escape. While Mission Control is open, click a window thumbnail to switch to it (or use {"open":"App name"}, which exits Mission Control first), and use {"quit":"App name"} to quit an app.
         Short cues: a brief word or phrase like "next", "continue", "skip", "done", "save", "submit", "ok", or "cancel" means click the matching visible button or take the obvious next step on screen right away.
@@ -316,7 +324,7 @@ public final class Agent: @unchecked Sendable {
         7. "say" only what the user needs: one short line when you start a longer task, answers, and a one-line result at the end. Never narrate moves or clicks in "say": use "note".
         """
         if !settings.customInstructions.isEmpty { s += "\nUser's custom instructions: " + settings.customInstructions }
-        if settings.useMemory, !settings.memory.isEmpty { s += "\nMemory: " + settings.memory.suffix(20).joined(separator: "; ") }
+        if settings.useMemory, !settings.memory.isEmpty, !Settings.isTrial { s += "\nMemory: " + settings.memory.suffix(20).joined(separator: "; ") }
         return s
     }
 
@@ -462,7 +470,7 @@ public final class Agent: @unchecked Sendable {
         let sayLater = (obj["done"] as? Bool) == true && !review.actions.isEmpty
         if !sayText.isEmpty && !sayLater && !(verifying && (obj["done"] as? Bool) == true) { say(sayText) }
 
-        var failed: [String] = []
+        var failed: [String] = [], skipped = false
         switchedScreen = false
         knownElements = Set(elements.map(PlanAhead.key))
         var address: String?, before: [UInt8]?
@@ -472,6 +480,19 @@ public final class Agent: @unchecked Sendable {
             try Task.checkCancellation()
             var a = a
             if let v = a["press"], let n = nums([v]).first.map(Int.init), n >= 1, n <= elements.count { a["_label"] = elements[n - 1].label }
+            // Never commit on top of changes nobody has looked at: a click on "breakfast" was lost, "Book" came in the same reply, and it
+            // told the user breakfast was booked. The final step waits for one look at the result.
+            if review.actions.prefix(i).contains(where: { !Set($0.keys).isDisjoint(with: Self.screenChanging) }) {
+                let target = pressed(a, elements: elements, frame: actFrame, normalized: norm)
+                let name = target?.label ?? a["next"] as? String ?? (a["menu"] as? [String])?.last
+                if PlanAhead.commits(a, label: name, role: target?.role) {
+                    let what = name.map { "\"\($0)\"" } ?? (a["key"] as? String ?? "the final step")
+                    emit(.action("a look before \(what)"))
+                    feedback.append("\(what) was NOT pressed yet, and nothing after it was done: your changes just before it haven't been checked. Compare every field and option in this screenshot with the request. Fix what's wrong; if all is right, send \(what) on its own.")
+                    skipped = true
+                    break
+                }
+            }
             if a["type"] != nil, i > 0, !settings.dryRun, let rest = Self.restBeforeTyping(after: review.actions[i - 1]) {
                 try await Task.sleep(nanoseconds: UInt64(rest * 1e9))
             }
@@ -498,15 +519,17 @@ public final class Agent: @unchecked Sendable {
             // After a screen switch or zoom the remaining coordinates belong to the old view: look first.
             if (a["screen"] != nil && switchedScreen) || a["zoom"] != nil, i < review.actions.count - 1 {
                 feedback.append("Your actions after \(a["screen"] != nil ? "switching screens" : "zooming") were skipped: they used the old screenshot. Act on this one.")
+                skipped = Self.leavesWork(review.actions, after: i)
                 break
             }
             // After a close or delete everything shifts: the rest of the batch would hit the wrong tabs or rows.
             if Self.isDestructive(a), i < review.actions.count - 1 {
                 feedback.append("Your actions after \(Self.compactJSON(a, fallback: "closing")) were skipped: after closing or deleting, positions shift. Check this screenshot, then do the next one.")
+                skipped = Self.leavesWork(review.actions, after: i)
                 break
             }
         }
-        if !failed.isEmpty { escalate = true } else if sayLater, !sayText.isEmpty, !verifying { say(sayText) }
+        if !failed.isEmpty { escalate = true } else if sayLater, !sayText.isEmpty, !verifying, !skipped { say(sayText) }
         if !failed.isEmpty { emit(.action("failed: " + failed.joined(separator: "; "))); feedback.append("These actions failed: " + failed.joined(separator: "; ") + ". Look at the screenshot and adjust.") }
         let note = (obj["note"] as? String) ?? (obj["status"] as? String) ?? ""
         // Same actions three steps running while the screen doesn't move on: say so, so it stops looping.
@@ -538,7 +561,8 @@ public final class Agent: @unchecked Sendable {
         let acted = review.actions.contains { !Set($0.keys).isDisjoint(with: Self.screenChanging) }
         // The model may finish in the same reply as certain actions (quit an app, a shortcut): a whole extra
         // look-and-think round just to confirm made simple requests slower than doing them by hand.
-        var done = ((obj["done"] as? Bool) ?? false) && failed.isEmpty
+        // Not while some of its actions were skipped: it said "done" counting on them.
+        var done = ((obj["done"] as? Bool) ?? false) && failed.isEmpty && !skipped
         if acted { actedSteps += 1; verified = false }
         verifying = false
         // A long task that says "done" gets one fresh look first: models tend to stop games and loops early.
@@ -588,6 +612,19 @@ public final class Agent: @unchecked Sendable {
         public var problem: String?
         public var prose = false, invalid = false
     }
+
+    /// What a press or click would hit, from the list of controls on this screenshot (the smallest one under the point).
+    func pressed(_ a: [String: Any], elements: [UIElement], frame: Frame, normalized: Bool) -> UIElement? {
+        if let v = a["press"], let n = Self.nums([v]).first.map(Int.init) { return n >= 1 && n <= elements.count ? elements[n - 1] : nil }
+        guard let v = a["click"] else { return nil }
+        let n = Self.nums(v)
+        guard n.count >= 2 else { return nil }
+        let p = normalized ? frame.toScreenNormalized(n[0], n[1]) : frame.toScreen(n[0], n[1])
+        return elements.filter { $0.frame.contains(p) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
+    /// Whether anything but waiting comes after action `i`.
+    public static func leavesWork(_ actions: [[String: Any]], after i: Int) -> Bool { actions.dropFirst(i + 1).contains { $0["wait"] == nil } }
 
     public static func review(_ reply: String, width: Double, height: Double) -> Review {
         let t = reply.trimmingCharacters(in: .whitespacesAndNewlines)

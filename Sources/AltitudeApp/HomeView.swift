@@ -177,7 +177,7 @@ struct Onboarding: View {
                     Color.clear.frame(width: 6, height: 6)
                     Text("Shortcut").font(.system(size: 13, weight: .medium))
                     Spacer()
-                    ShortcutRecorder()
+                    ShortcutRecorder(key: \.hotkey)
                 }
                 .padding(.horizontal, 8).frame(height: 44)
             }

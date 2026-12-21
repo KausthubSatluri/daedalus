@@ -30,6 +30,16 @@ public enum PlanAhead {
             || ["sign out", "log out", "place order", "don't save", "don’t save", "shut down", "restart"].contains { norm(label).contains($0) }
     }
 
+    /// The step that commits what came before it: Book, Submit, Send, Pay, or a shortcut that sends.
+    public static func commits(_ action: [String: Any], label: String?, role: String?) -> Bool {
+        if let k = (action["key"] as? String)?.lowercased().replacingOccurrences(of: " ", with: "") {
+            return ["cmd+return", "cmd+enter", "command+return", "command+enter", "cmd+shift+d", "command+shift+d"].contains(k)
+        }
+        guard let label, role == nil || ["button", "link", "menu item"].contains(role!) else { return false }
+        return mustLookFirst(label) || !Set(norm(label).split { !$0.isLetter }.map(String.init)).isDisjoint(with: ["book", "reserve", "order", "confirm", "register", "transfer"])
+            || norm(label).contains("sign up")
+    }
+
     public static func key(_ e: UIElement) -> String { "\(e.role)|\(norm(e.label))|\(Int(e.frame.midX / 8))|\(Int(e.frame.midY / 8))" }
 
     public enum Pick { case none, several(Int), one(UIElement, new: Bool) }

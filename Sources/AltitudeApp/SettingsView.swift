@@ -21,7 +21,9 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section("Daedalus") {
-                LabeledContent("Open Daedalus") { ShortcutRecorder() }
+                LabeledContent("Open Daedalus") { ShortcutRecorder(key: \.hotkey) }
+                LabeledContent("Mute microphone") { ShortcutRecorder(key: \.muteHotkey) }
+                Toggle("The mic key (F5) mutes the microphone", isOn: $model.settings.micKeyMutes)
                 LabeledContent("Custom instructions") {
                     Button("Edit…") { editing = true }
                 }
@@ -123,6 +125,16 @@ struct ModelsSettings: View {
                         Picker("Available", selection: $model.settings.providers[index].model) { ForEach(available, id: \.self) { Text($0).tag($0) } }
                     }
                     TextField("Base URL", text: $model.settings.providers[index].baseURL)
+                    if model.settings.active.kind == .openai {
+                        Picker("Thinking", selection: Binding(get: { model.settings.providers[index].thinking ?? "" }, set: { model.settings.providers[index].thinking = $0.isEmpty ? nil : $0 })) {
+                            Text("Model's default").tag("")
+                            ForEach(ProviderConfig.thinkingLevels, id: \.self) { Text($0 == "none" ? "Off" : $0.capitalized).tag($0) }
+                        }
+                    }
+                    if model.settings.active.isOpenRouter {
+                        TextField("Host", text: Binding(get: { model.settings.providers[index].host ?? "" }, set: { model.settings.providers[index].host = $0.isEmpty ? nil : $0 }),
+                                  prompt: Text("any, or e.g. fireworks/ultrafast"))
+                    }
                     SecureField(model.settings.providers[index].apiKey == nil ? "API key (stored in Keychain)" : "API key ••••••• (stored)", text: $key)
                         .onSubmit { Keychain.set(model.settings.activeProvider, key); key = "" }
                     Toggle("Send screenshots (vision model)", isOn: $model.settings.providers[index].vision)
@@ -304,6 +316,7 @@ struct SpeechModelRow: View {
 /// Click, then press a key combination with at least one of ⌃ ⌥ ⌘. Esc cancels.
 struct ShortcutRecorder: View {
     @EnvironmentObject var model: AppModel
+    let key: WritableKeyPath<AltitudeCore.Settings, Hotkey>
     @State private var recording = false
     @State private var monitor: Any?
     @State private var error = ""
@@ -311,7 +324,7 @@ struct ShortcutRecorder: View {
     var body: some View {
         HStack(spacing: 8) {
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
-            Button(recording ? "Press shortcut…" : HotKey.describe(model.settings.hotkey)) { recording ? stop() : start() }
+            Button(recording ? "Press shortcut…" : HotKey.describe(model.settings[keyPath: key])) { recording ? stop() : start() }
                 .font(.system(.body, design: .rounded))
                 .accessibilityLabel("Change shortcut")
         }
@@ -324,9 +337,11 @@ struct ShortcutRecorder: View {
             if e.keyCode == 53 { stop(); return nil }
             let mods = HotKey.carbonModifiers(e.modifierFlags)
             guard mods & UInt32(controlKey | optionKey | cmdKey) != 0 else { error = "Add ⌃, ⌥ or ⌘"; return nil }
-            let old = model.settings.hotkey
-            model.settings.hotkey = Hotkey(keyCode: UInt32(e.keyCode), modifiers: mods)
-            if !model.registerHotKey() { error = "Taken by another app"; model.settings.hotkey = old; model.registerHotKey() }
+            let old = model.settings[keyPath: key], new = Hotkey(keyCode: UInt32(e.keyCode), modifiers: mods)
+            let other: WritableKeyPath<AltitudeCore.Settings, Hotkey> = key == \AltitudeCore.Settings.hotkey ? \.muteHotkey : \.hotkey
+            guard model.settings[keyPath: other] != new else { error = "Already used"; return nil }
+            model.settings[keyPath: key] = new
+            if !model.registerHotKey() { error = "Taken by another app"; model.settings[keyPath: key] = old; model.registerHotKey() }
             stop(); return nil
         }
     }

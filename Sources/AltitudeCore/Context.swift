@@ -93,14 +93,30 @@ public struct ContextWindow {
 
     public mutating func append(user: String, reply: String, note: String) {
         // Store replies compactly: a long reply only needs its gist for later steps.
-        turns.append(Turn(user: String(user.prefix(1800)), reply: String(reply.prefix(500)), note: note))
+        turns.append(Turn(user: Self.remembered(user), reply: String(reply.prefix(500)), note: note))
         compact()
     }
 
-    /// Folds old turns into the one-paragraph summary until both the turn count and token budget fit.
+    /// What's kept of a step's message once the step is over. The list of buttons, the screens and the running apps were true only then, and
+    /// what was done, found and said is repeated in full in the newest message: together they were over half of every request.
+    public static func remembered(_ user: String) -> String {
+        var s = user[...]
+        for list in ["\nUI elements here (click", "\nScreens: 1 ", "\nAlso running, not visible now ("] {   // always the last parts, in this order
+            if let r = s.range(of: list) { s = s[..<r.lowerBound] }
+        }
+        let repeated = ["Your plan: ", "Done so far in this task (", "Facts you found earlier in this task (", "What you told the user recently ("]
+        let kept = s.split(separator: "\n", omittingEmptySubsequences: false).filter { line in !repeated.contains { line.hasPrefix($0) } }
+        return String(kept.joined(separator: "\n").prefix(1800))
+    }
+
+    /// Folds old turns into the one-paragraph summary when there are too many or they're over the budget. Then half of them go at once:
+    /// the summary comes first, so folding one every step changed the start of every request, and nothing after it could be reused from the cache.
     public mutating func compact(systemTokens: Int = 0) {
         func size() -> Int { systemTokens + Self.estimateTokens(summary) + turns.reduce(0) { $0 + Self.estimateTokens($1.user + $1.reply) } }
-        while turns.count > keepTurns || (turns.count > 1 && size() > budgetTokens) {
+        let many = turns.count > keepTurns, large = turns.count > 1 && size() > budgetTokens
+        guard many || large else { return }
+        let keep = max(1, (keepTurns + 1) / 2), room = systemTokens + max(0, budgetTokens - systemTokens) / 2
+        while turns.count > 1, turns.count > keep || size() > (large ? room : budgetTokens) {
             let t = turns.removeFirst()
             let gist = t.note.isEmpty ? String(t.user.prefix(80)) : t.note
             summary = summary.isEmpty ? gist : summary + "; " + gist

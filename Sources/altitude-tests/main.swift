@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import AudioToolbox
 import CoreGraphics
@@ -211,6 +212,30 @@ if CommandLine.arguments.dropFirst().first == "cli-shot" {
         ctx.append(user: userText, reply: r, note: "step \(i)")
     }
     CLIModel.Pool.shared.drain()
+    exit(0)
+}
+
+// `altitude-tests intent [provider] [model]`: send, draft or brainstorm? What the model would do in a made-up chat. Nothing is typed or sent.
+if CommandLine.arguments.dropFirst().first == "intent" {
+    let args = Array(CommandLine.arguments.dropFirst(2)), s = Settings.load()
+    var cfg = s.providers.first(where: { $0.id == (args.first ?? s.activeProvider) }) ?? s.active
+    if args.count >= 2 { cfg.model = args[1] }
+    var mine = s; mine.memory = []; mine.customInstructions = ""; mine.activeProvider = cfg.id
+    let size = NSSize(width: 1512, height: 982)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1512, pixelsHigh: 982, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.white.setFill(); NSRect(origin: .zero, size: size).fill()
+    func put(_ t: String, _ x: Double, _ top: Double, _ px: Double = 18) { (t as NSString).draw(at: NSPoint(x: x, y: 982 - top - px), withAttributes: [.font: NSFont.systemFont(ofSize: px), .foregroundColor: NSColor.black]) }
+    put("Messages", 30, 12, 15); put("Sam Example", 40, 80); put("Sam Example", 700, 50, 22); put("Are we still on for dinner on Friday?", 450, 300); put("iMessage", 460, 930, 16)
+    NSColor.gray.setStroke(); NSBezierPath(rect: NSRect(x: 440, y: 18, width: 1030, height: 40)).stroke(); NSBezierPath(rect: NSRect(x: 420, y: 0, width: 1, height: 982)).stroke()
+    let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8])!, system = Agent(settings: mine).systemPrompt
+    for ask in ["Text Sam that I'll be there at 7.", "Draft a reply saying I'll be there at 7.", "What should I say to Sam? Give me a couple of ideas.", "Tell Sam yes and send it.", "Reply that Friday works, but don't send it yet."] {
+        let msg = ChatMessage(.user, "NEW REQUEST. User: \(ask)\n(Messages is in front; screenshot 1512x982)\nUI elements here (click one exactly with {\"press\":n}): 1 button \"Sam Example\" (100,90); 2 field \"Message\" (950,945)", jpeg: jpeg)
+        let (r, _) = try await ChatClient(cfg).stream([ChatMessage(.system, system), msg]) { _ in }
+        let acts = Agent.review(r, width: 1512, height: 982).actions
+        let sends = acts.contains { ["return", "enter", "cmd+return"].contains(($0["key"] as? String ?? "").lowercased()) }, asks = acts.contains { $0["confirm"] != nil }, types = acts.contains { $0["type"] != nil }
+        print("\(ask)\n   -> \(asks ? "ASKS FIRST" : sends ? "sends" : types ? "types, not sent" : "types nothing")  \(r.trimmingCharacters(in: .whitespacesAndNewlines).suffix(330))")
+    }
     exit(0)
 }
 
@@ -654,6 +679,32 @@ do {
     var long = ContextWindow(keepTurns: 1, budgetTokens: 100_000)
     for i in 1...500 { long.append(user: "u", reply: "{}", note: "note number \(i) with some words") }
     check(long.summary.count <= 900, "summary stays bounded")
+
+    // A step as the agent writes it. Once it's over, only what was asked, what went wrong and what was in front stay.
+    let buttons = (1...114).map { "\($0) button \"Name \($0)\" (100,\($0))" }.joined(separator: "; ")
+    func step(_ i: Int) -> String {
+        "Continue. The task: book the lodge\nYour plan: read; fill\nDone so far in this task (do not repeat these): did \(i)\nFacts you found earlier in this task (use these, don't look them up again): 330 m"
+            + "\nThese actions failed: click \(i)\n(Safari in front; screenshot 1512x982)\nUI elements here (click one exactly with {\"press\":n}; (x,y) are pixels): \(buttons)"
+            + "\nScreens: 1 Built-in (this screenshot): Safari. Switch with {\"screen\":number}.\nAlso running, not visible now (hidden, minimized or on another desktop): Mail."
+    }
+    let kept = ContextWindow.remembered(step(7))
+    check(kept == "Continue. The task: book the lodge\nThese actions failed: click 7\n(Safari in front; screenshot 1512x982)", "old button lists and repeated notes aren't kept (\(kept))")
+    check(ContextWindow.remembered("User: type Screens: 1 and 2") == "User: type Screens: 1 and 2", "the user's own words stay whole")
+    let ran = CLIModel.ACPSessionState(system: "SYS", model: "m", lastUserText: step(1), turns: 1)
+    var w = ContextWindow(keepTurns: 10, budgetTokens: 12_000)
+    w.append(user: step(1), reply: "{}", note: "did 1")
+    check(CLIModel.acpPlan(w.messages(system: "SYS", current: step(2), jpeg: nil), activeSession: ran, model: "m").reuseSession, "Antigravity still knows its own last step")
+    // The start of each request that's the same as the one before is what the service can reuse.
+    var before = "", rewritten = 0, last = 0
+    for i in 1...60 {
+        let sent = w.messages(system: String(repeating: "s", count: 100), current: step(i), jpeg: nil).map(\.text)
+        let history = sent.dropLast().joined(separator: "|")
+        if !before.isEmpty, !history.hasPrefix(before) { rewritten += 1 }
+        before = history; last = history.count
+        w.append(user: step(i), reply: #"{"note":"did it","done":false}"#, note: "did \(i)")
+        check(w.turns.count >= 5 && w.turns.count <= 10 || i < 6, "5 to 10 steps are kept (\(w.turns.count))")
+    }
+    check(rewritten <= 10 && last < 4000, "the history is rewritten once in six steps, not every step (\(rewritten) of 59), and stays small (\(last) characters)")
 }
 
 // Key combos.
@@ -700,6 +751,34 @@ do {
     check(!blind.contains("image_url"), "vision=false sends no image")
     let ge = try ChatClient(ProviderConfig(id: "g", name: "g", kind: .gemini, baseURL: "https://x/v1beta", model: "m")).body(msgs)
     check(ge.contains("systemInstruction") && ge.contains("inline_data"), "gemini body")
+    // Thinking level and host: each service has its own words for them, and nothing is sent unless chosen.
+    func sent(_ base: String, _ thinking: String?, _ host: String? = nil) throws -> [String: Any] {
+        let c = ProviderConfig(id: "test-no-key", name: "o", kind: .openai, baseURL: base, model: "m", thinking: thinking, host: host)
+        return try JSONSerialization.jsonObject(with: Data(ChatClient(c).body(msgs).utf8)) as? [String: Any] ?? [:]
+    }
+    let or = "https://openrouter.ai/api/v1", ds = "https://api.deepseek.com/v1"
+    let a = try sent(or, "none", "fireworks/ultrafast"), route = a["provider"] as? [String: Any]
+    check((a["reasoning"] as? [String: String]) == ["effort": "none"] && route?["order"] as? [String] == ["fireworks/ultrafast"]
+        && route?["allow_fallbacks"] as? Bool == false && a["max_tokens"] as? Int == 700, "openrouter: thinking off, one host")
+    let b = try sent(or, "minimal", ""), d = try sent(ds, "none", "x"), e = try sent(ds, "minimal"), f = try sent("http://x/v1", "low", "x"), g = try sent(or, nil)
+    check((b["reasoning"] as? [String: String]) == ["effort": "minimal"] && b["provider"] == nil && b["max_tokens"] as? Int == 2748, "openrouter: minimal leaves room to think, any host")
+    check((d["thinking"] as? [String: String]) == ["type": "disabled"] && d["reasoning_effort"] == nil && d["provider"] == nil, "deepseek: thinking off")
+    check((e["thinking"] as? [String: String]) == ["type": "enabled"] && e["reasoning_effort"] as? String == "low", "deepseek: its lowest level")
+    check(f["reasoning_effort"] as? String == "low" && f["provider"] == nil && g["reasoning"] == nil && g["provider"] == nil, "others: reasoning_effort; nothing sent when not chosen")
+    let dsk = ProviderConfig(id: "test-no-key", name: "o", kind: .openai, baseURL: or, model: "deepseek/x")
+    let plain = try ChatClient(dsk).body(msgs), held = try ChatClient(dsk).body([ChatMessage(.system, "Reply with JSON"), ChatMessage(.user, "U")])
+    check(held.contains("json_object") && !plain.contains("json_object") && g["response_format"] == nil, "deepseek is held to JSON, only when JSON is asked for")
+    let old = try JSONDecoder().decode(ProviderConfig.self, from: Data(#"{"id":"o","name":"o","kind":"openai","baseURL":"http://x","model":"m","vision":true}"#.utf8))
+    check(old.thinking == nil && old.host == nil, "providers saved before thinking and host still load")
+    let gem = ProviderConfig(id: "o", name: "o", kind: .openai, baseURL: or, model: "google/gemini-helium", thinking: "minimal", host: "google-ai-studio")
+    check(gem.usesNormalizedCoords && gem.logName == "o google/gemini-helium (thinking minimal) on google-ai-studio", "gemini on openrouter: 0-1000 coordinates, log name")
+    var mine = Settings(); mine.activeProvider = "antigravity"
+    let trial = mine.trying(#"{"provider":"openrouter","model":"x/y","thinking":"none","host":"h"}"#)
+    check(trial?.model == "x/y" && trial?.thinking == "none" && trial?.host == "h" && trial?.isOpenRouter == true && mine.active.id == "antigravity"
+        && mine.trying(#"{"provider":"nope"}"#) == nil, "a trial model leaves the user's settings alone")
+    var paid = Usage()
+    _ = ChatClient.parseDelta(["choices": [], "usage": ["prompt_tokens": 9, "completion_tokens": 5, "cost": 0.0012, "completion_tokens_details": ["reasoning_tokens": 3]] as [String: Any]], kind: .openai, usage: &paid)
+    check(paid.cost == 0.0012 && paid.thinking == 3 && paid.output == 5, "openrouter: cost and thinking tokens")
 } catch { check(false, "request building threw \(error)") }
 
 // Settings round trip with missing keys.
@@ -1134,6 +1213,29 @@ if CommandLine.arguments.contains("--no-screen") { print("skipping agent replays
     r = await replay([#"{"plan":"open app; type; save","actions":[{"move":[5,5]}],"done":false}"#, done])
     check(r.prompts[1].contains("Your plan: open app; type; save"), "the plan is shown back every step")
     check(r.prompts[0].hasPrefix("NEW REQUEST") && !r.prompts[1].contains("NEW REQUEST"), "a new request is marked once, so old tasks aren't redone")
+
+    check(["Book", "Submit", "Send", "Pay $40", "Confirm booking", "Place order"].allSatisfy { PlanAhead.commits(["press": 1], label: $0, role: "button") }
+        && !["Bookmarks", "Books", "Next", "Search", "Border", "Save"].contains { PlanAhead.commits(["press": 1], label: $0, role: "button") }
+        && !PlanAhead.commits(["press": 1], label: "Order notes", role: "field") && PlanAhead.commits(["key": "cmd+return"], label: nil, role: nil)
+        && !PlanAhead.commits(["key": "return"], label: nil, role: nil), "which steps commit something")
+    r = await replay([#"{"say":"Sent it.","actions":[{"click":[10,10]},{"type":"hello"},{"key":"cmd+return"}],"done":true}"#, #"{"say":"Sent.","actions":[{"key":"cmd+return"}],"done":true}"#])
+    check(r.prompts.count == 2 && r.prompts[1].contains("NOT pressed yet") && !r.events.contains { $0.contains("Sent it") } && r.events.contains { $0.contains("done(\"Sent.") }, "a look before sending, then it sends on its own")
+    r = await replay([#"{"say":"Sent.","actions":[{"wait":0.1},{"key":"cmd+return"}],"done":true}"#])
+    check(r.prompts.count == 1, "no extra look when nothing changed before it")
+    let esc = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)
+    let yours = InputDriver.isOwn(esc) || InputDriver.isOwn(nil)
+    esc?.setIntegerValueField(.eventSourceUserData, value: 0x4441_4544)
+    check(!yours && InputDriver.isOwn(esc), "its own keys are told apart from the user's")
+    let rules = Agent(settings: Settings()).systemPrompt
+    check(rules.contains("don't ask for an OK") && rules.contains("BEFORE paying or permanently deleting") && !rules.contains("BEFORE sending a message") && rules.contains("If they don't say which, draft it"),
+          "messages: the user's words decide; an OK is still asked for paying and deleting")
+    check(InputDriver.restBeforeDoubleClick(since: 0, interval: 0.5) > 0.5 && InputDriver.restBeforeDoubleClick(since: 0.6, interval: 0.5) == 0
+        && InputDriver.restBeforeDoubleClick(since: 0, interval: 5) < 1.1, "a double-click waits out the click before it")
+    // Closing something ends the batch: "done" counted on the rest of it, so it isn't over and isn't said.
+    r = await replay([#"{"say":"I wrote it down.","actions":[{"key":"cmd+w"},{"key":"cmd+n"},{"type":"330 m"}],"done":true}"#, done])
+    check(r.prompts.count == 2 && r.prompts[1].contains("were skipped") && !r.events.contains { $0.contains("I wrote it down") }, "not done while actions after a close were skipped")
+    r = await replay([#"{"say":"Closed it.","actions":[{"key":"cmd+w"},{"wait":1}],"done":true}"#, done])
+    check(r.prompts.count == 1 && r.events.contains { $0.contains("done(\"Closed it.") }, "a close and a wait still end in one look")
 
     // Zoom: a region capture maps its own coordinates back to the right screen points; screens are listed.
     do {

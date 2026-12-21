@@ -37,8 +37,18 @@ public struct ProviderConfig: Codable, Hashable, Identifiable, Sendable {
     /// Env var to read the key from; the Keychain entry (account = id) wins when present.
     public var apiKeyEnv: String?
     public var vision: Bool = true
+    /// How much an OpenAI-compatible model thinks before it answers: "none" to "high". Nil or empty: the model's own default.
+    public var thinking: String?
+    /// OpenRouter only: the one host that may answer, such as "fireworks/ultrafast". Nil or empty: OpenRouter picks.
+    public var host: String?
 
-    public init(id: String, name: String, kind: ProviderKind, baseURL: String, model: String, apiKeyEnv: String? = nil, vision: Bool = true) {
+    public static let thinkingLevels = ["none", "minimal", "low", "medium", "high"]
+    public var isOpenRouter: Bool { kind == .openai && URL(string: baseURL)?.host == "openrouter.ai" }
+    public var isDeepSeek: Bool { kind == .openai && URL(string: baseURL)?.host == "api.deepseek.com" }
+
+    public init(id: String, name: String, kind: ProviderKind, baseURL: String, model: String, apiKeyEnv: String? = nil, vision: Bool = true,
+                thinking: String? = nil, host: String? = nil) {
+        self.thinking = thinking; self.host = host
         self.id = id; self.name = name; self.kind = kind; self.baseURL = baseURL; self.model = model
         self.apiKeyEnv = apiKeyEnv; self.vision = vision
     }
@@ -52,11 +62,12 @@ public struct ProviderConfig: Codable, Hashable, Identifiable, Sendable {
     /// What a step asked for, for the log: "antigravity gemini-helium-low", "claude-code opus (effort low)".
     public var logName: String {
         "\(id) \(model.isEmpty ? "default model" : model)" + (kind == .claudeCode ? " (effort \(CLIModel.claudeEffort))" : "")
+            + (kind == .openai && thinking?.isEmpty == false ? " (thinking \(thinking!))" : "") + (isOpenRouter && host?.isEmpty == false ? " on \(host!)" : "")
     }
 
     /// Gemini vision models are trained on 0–1000 normalized coordinates; speaking their native scale avoids pixel-offset misses.
     public var usesNormalizedCoords: Bool {
-        kind == .gemini || (kind == .antigravity && !model.lowercased().contains("claude"))
+        kind == .gemini || (kind == .antigravity && !model.lowercased().contains("claude")) || (isOpenRouter && model.lowercased().contains("google/gemini"))
     }
 
     public static let presets: [ProviderConfig] = [
@@ -107,6 +118,10 @@ public struct Settings: Codable, Sendable {
     public var keepFocus: Bool = true
     public var autoListen: Bool = true   // the overlay starts listening when you open it; clicking it switches to typing
     public var hotkey = Hotkey()
+    /// Mutes and unmutes the microphone from anywhere (⌃⌥M): nothing is heard, not even its name, until pressed again.
+    public var muteHotkey = Hotkey(keyCode: 46, modifiers: 0x1800)
+    /// The MacBook's microphone key (F5, the Dictation key) mutes and unmutes instead of starting Dictation.
+    public var micKeyMutes: Bool = true
     public var memory: [String] = []
     public var useMemory: Bool = true
     // Voice
@@ -134,7 +149,20 @@ public struct Settings: Codable, Sendable {
 
     public init() {}
 
+    /// `ALTITUDE_TRIAL={"provider":"openrouter","model":"...","thinking":"none","host":"..."}`: uses that model for this launch only.
+    /// The user's settings file is never changed by it (scripts/compare-models.py).
+    static let trial = ProcessInfo.processInfo.environment["ALTITUDE_TRIAL"]
+    public static var isTrial: Bool { trial != nil }
+
+    public func trying(_ json: String) -> ProviderConfig? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String], var p = providers.first(where: { $0.id == o["provider"] }) else { return nil }
+        if let m = o["model"] { p.model = m }
+        p.thinking = o["thinking"]; p.host = o["host"]
+        return p
+    }
+
     public var active: ProviderConfig {
+        if let t = Self.trial, let p = trying(t) { return p }
         let id = (modelSpeed == .fastest ? fastProvider : nil) ?? activeProvider
         return providers.first { $0.id == id } ?? providers[0]
     }
@@ -164,6 +192,7 @@ extension Settings {
         fastProvider = v("fastProvider", fastProvider); customInstructions = v("customInstructions", customInstructions)
         actionSpeed = v("actionSpeed", actionSpeed); modelSpeed = v("modelSpeed", modelSpeed)
         keepFocus = v("keepFocus", keepFocus); autoListen = v("autoListen", autoListen); hotkey = v("hotkey", hotkey); if hotkey == Hotkey(modifiers: 0x1000) { hotkey = Hotkey() }   // ⌃Space was the default before 1.0
+        muteHotkey = v("muteHotkey", muteHotkey); micKeyMutes = v("micKeyMutes", micKeyMutes)
         memory = v("memory", memory)
         useMemory = v("useMemory", useMemory); sttModel = v("sttModel", sttModel)
         if sttModel == "ggml-base.en-q5_1.bin" { sttModel = "" }   // the pre-1.1 default: now the Mac's recommended model

@@ -44,7 +44,7 @@ final class OverlayController: NSObject, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.handleKey(e) ?? e }
         // Works only with Accessibility; lets Esc-Esc stop a task while another app has focus.
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if e.keyCode == 53 { Task { @MainActor in self?.escPressed() } }
+            if e.keyCode == 53, !InputDriver.isOwn(e.cgEvent) { Task { @MainActor in self?.escPressed() } }
         }
     }
 
@@ -116,6 +116,7 @@ final class OverlayController: NSObject, NSWindowDelegate {
     }
 
     private func handleKey(_ e: NSEvent) -> NSEvent? {
+        if e.keyCode == 53, InputDriver.isOwn(e.cgEvent) { return e }
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if mods == .command, e.charactersIgnoringModifiers == "d" { model.toggleVoice(); return nil }
         if e.keyCode == 53, model.userSpeaking { model.discardTurn(); return nil }
@@ -196,7 +197,7 @@ struct OverlayView: View {
 
     /// A running task shows its title ("Working" until the model names it) unless a moment needs saying
     /// ("Retrying", "Need a hand here"); otherwise Listening / Ready / Stopped.
-    var pillText: String { model.working && model.status == "Working" ? (model.title ?? "Working") : model.status }
+    var pillText: String { model.working && model.status == "Working" ? (model.title ?? "Working") : model.muted && !model.working ? "Muted" : model.status }
 
     var pill: some View {
         HStack(spacing: 6) {

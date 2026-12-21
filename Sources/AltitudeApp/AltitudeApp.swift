@@ -34,6 +34,7 @@ struct AltitudeApp: App {
                 Button("Type to Daedalus") { OverlayController.shared.show(); OverlayController.shared.focusTyping() }.keyboardShortcut("l", modifiers: .command)
                 Button(model.voiceMode ? "Switch to Typing" : "Switch to Voice") { model.toggleVoice() }.keyboardShortcut("d", modifiers: .command)
                 Button("Stop Task") { model.stop() }.keyboardShortcut(".", modifiers: .command)
+                Button(model.muted ? "Unmute Microphone  (\(HotKey.describe(model.settings.muteHotkey)))" : "Mute Microphone  (\(HotKey.describe(model.settings.muteHotkey)))") { model.toggleMute() }
                 Divider()
                 Button("Clear Drawings") { model.clearDrawings() }.keyboardShortcut("k", modifiers: [.command, .shift])
             }
@@ -70,10 +71,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let start = ProcessInfo.processInfo.environment["ALTITUDE_LAUNCH_T0"].flatMap(Double.init)
+        // `--key-usage <out.txt>`: what the saved OpenRouter key has spent, as OpenRouter counts it, then quits. The key itself is never written.
+        if let i = CommandLine.arguments.firstIndex(of: "--key-usage"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            Task.detached {
+                var text = "no OpenRouter key saved"
+                if let key = AltitudeCore.Settings.load().providers.first(where: { $0.id == "openrouter" })?.apiKey {
+                    var req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/key")!, timeoutInterval: 15)
+                    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                    do {
+                        let (data, _) = try await URLSession.shared.data(for: req)
+                        let d = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [String: Any] ?? [:]
+                        text = ["usage", "usage_daily", "limit", "limit_remaining"].map { "\($0): \(d[$0] ?? "?")" }.joined(separator: "\n")
+                    } catch { text = "couldn't ask OpenRouter: \(error.localizedDescription)" }
+                }
+                try? (text + "\n").write(toFile: out, atomically: true, encoding: .utf8); exit(0)
+            }
+            return
+        }
         MainActor.assumeIsolated {
             OverlayController.shared.setUp()
             AnnotationController.shared.setUp()
             AppModel.shared.registerHotKey()
+            MicKey.shared.update(AppModel.shared)
             AppModel.shared.launched(CommandLine.arguments)
             SystemControls.shared.onAlert = { text in Task { @MainActor in
                 AppModel.shared.log("timer: \(text)")
@@ -232,6 +252,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             log += "\(p) on \(owner) mission control \(mc.map { "\($0)" } ?? "?") -> \(SystemControls.missionControlOpen.map { "\($0)" } ?? "?"), front: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\n"
                             continue
                         }
+                        // "input double 900 600, key cmd+c, wait 0.3, click 9 9": the agent's own input, one right after the other.
+                        if p.hasPrefix("input ") {
+                            let input = InputDriver()
+                            for one in p.dropFirst(6).split(separator: ",") {
+                                let w = one.split(separator: " ").map(String.init), x = w.dropFirst().compactMap(Double.init)
+                                switch (w.first, x.count) {
+                                case ("click", 2): await input.click(CGPoint(x: x[0], y: x[1]))
+                                case ("double", 2): await input.click(CGPoint(x: x[0], y: x[1]), count: 2)
+                                case ("wait", 1): try? await Task.sleep(for: .seconds(x[0]))
+                                case ("key", 0) where w.count == 2: input.keyTarget = await input.agentKeyTarget(); await input.key(w[1])
+                                default: log += "?\(one) "
+                                }
+                            }
+                            log += "\(p)\n"; continue
+                        }
                         guard let c = SystemCommand.parse(p) else { log += "\(p) -> not instant\n"; continue }
                         let t = Date(), r = await SystemControls.shared.run(c)
                         log += String(format: "%@ -> %@ (%.2fs)\n", p, r ?? "nil: the model does it", Date().timeIntervalSince(t))
@@ -287,6 +322,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let delay = args.firstIndex(of: "--delay").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 0
                 if delay > 0 { AppModel.shared.status = "Listening" }
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { AppModel.shared.send(args[i + 1]) }
+                // `--then "next request"` (any number): sent in the same session, each once the one before has ended.
+                let later = args.indices.filter { args[$0] == "--then" && $0 + 1 < args.count }.map { args[$0 + 1] }
+                if !later.isEmpty {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(delay + 1))
+                        for next in later {
+                            var quiet = 0
+                            while quiet < 8 { try? await Task.sleep(for: .milliseconds(250)); quiet = AppModel.shared.working ? 0 : quiet + 1 }
+                            AppModel.shared.send(next)
+                        }
+                    }
+                }
             }
             if args.contains(where: { ["--run", "--overlay", "--demo", "--hear", "--settings", "--voice-set"].contains($0) }) {   // scripted: overlay only, no main window
                 DispatchQueue.main.async { NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("home") == true }.forEach { $0.orderOut(nil) } }
@@ -378,17 +425,26 @@ final class HotKey {
     private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private let action: () -> Void
+    private let number: UInt32
+    private static var nextNumber: UInt32 = 1
 
     init?(keyCode: UInt32, modifiers: UInt32, action: @escaping () -> Void) {
         self.action = action
+        number = Self.nextNumber; Self.nextNumber += 1
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
-            guard let ctx else { return noErr }
-            Unmanaged<HotKey>.fromOpaque(ctx).takeUnretainedValue().action()
+        // Every shortcut's handler sees every press: each acts only on its own.
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, ctx in
+            guard let ctx, let event else { return OSStatus(eventNotHandledErr) }
+            let me = Unmanaged<HotKey>.fromOpaque(ctx).takeUnretainedValue()
+            var pressed = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &pressed)
+            guard pressed.id == me.number else { return OSStatus(eventNotHandledErr) }
+            me.action()
             return noErr
         }, 1, &spec, me, &handler)
-        let id = EventHotKeyID(signature: OSType(0x414C5444), id: 1)  // 'ALTD'
+        let id = EventHotKeyID(signature: OSType(0x414C5444), id: number)  // 'ALTD'
         guard RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr else { return nil }
     }
     deinit {

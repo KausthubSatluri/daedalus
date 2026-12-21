@@ -85,8 +85,8 @@ The app was renamed, but these keep the old name on purpose:
    `scripts/compare-plan.sh` times it against the old prompt (`ALTITUDE_PLAN_AHEAD=0`).
 5. `Input.swift` does mouse, keys and windows; `UIElements.swift` reads elements through Accessibility; `Screen.swift` captures.
 6. `Antigravity.swift` runs any number of requests at once on one `agy acp` process, started at the wake word (design and timings:
-   `docs/parallel.md`). `CLIModels.swift` keeps a `claude` process warm. The user runs the Claude Code CLI with Opus at low effort, by choice: don't
-   switch the model or provider unless asked.
+   `docs/parallel.md`). `CLIModels.swift` keeps a `claude` process warm. The user runs Gemini Helium (low) through the Antigravity CLI, by choice: don't
+   switch the model or provider unless asked. Logs come from that model unless a line names another.
 
 `AltitudeApp/` is the interface: `AppModel.swift` (state, sleep and wake), `Overlay.swift`, `SettingsView.swift`.
 

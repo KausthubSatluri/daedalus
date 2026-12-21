@@ -14,11 +14,15 @@ public final class InputDriver: @unchecked Sendable {
     public var keyTarget: pid_t?
     private func postKey(_ e: CGEvent) {
         ignoreKeysUntil = Date() + 1.5
+        e.setIntegerValueField(.eventSourceUserData, value: Self.ownMark)
         // Posted to a process, keys never reach Save/Open dialogs (they run in a separate system process), so a
         // file name typed there went nowhere. When the target app is in front, type like a real keyboard instead.
         if let p = keyTarget, NSWorkspace.shared.frontmostApplication?.processIdentifier != p { e.postToPid(p) }
         else { e.post(tap: .cghidEventTap) }
     }
+    private static let ownMark: Int64 = 0x4441_4544   // "DAED"
+    /// A key Daedalus pressed itself, not the user: two Escapes to back out of a menu stopped its own task.
+    public static func isOwn(_ e: CGEvent?) -> Bool { e?.getIntegerValueField(.eventSourceUserData) == ownMark }
     /// Keystrokes before this moment aren't "the user typing": our own, or the Return that just sent Daedalus a request.
     public var ignoreKeysUntil = Date.distantPast
     private var agentPoint: CGPoint?
@@ -107,13 +111,21 @@ public final class InputDriver: @unchecked Sendable {
         // Like a hand: rest on the target, then hold the button briefly. A press and release in the same instant, right as the
         // pointer arrived, was sometimes ignored (Zen's pinned tabs, the Control Center icon).
         if !dryRun { try? await Task.sleep(nanoseconds: 40_000_000) }
+        // A double-click within the double-click time of a click somewhere else doesn't open anything (Finder only selects the folder).
+        if count > 1, !dryRun, let last = lastClick {
+            let rest = Self.restBeforeDoubleClick(since: Date().timeIntervalSince(last), interval: NSEvent.doubleClickInterval)
+            if rest > 0 { try? await Task.sleep(nanoseconds: UInt64(rest * 1e9)) }
+        }
         for n in 1...max(1, count) {
             if n > 1, !dryRun { try? await Task.sleep(nanoseconds: 60_000_000) }
             post(down, p, btn, clickState: n)
             if !dryRun { await Self.hold(0.06) }
             post(up, p, btn, clickState: n)
         }
+        lastClick = Date()
     }
+    private var lastClick: Date?
+    public static func restBeforeDoubleClick(since: Double, interval: Double) -> Double { max(0, min(interval, 1) + 0.05 - max(0, since)) }
 
     /// Waits even if the task is cancelled: the button must never be left down, nor released at once.
     private static func hold(_ s: Double) async {

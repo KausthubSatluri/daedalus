@@ -287,7 +287,7 @@ public enum CLIModel {
            convo[convo.count - 2].role == .assistant,
            convo[convo.count - 3].role == .user {
             let prev = convo[convo.count - 3].text
-            let omitted = String(s.lastUserText.prefix(1800)) + " [old screenshot omitted]"
+            let omitted = ContextWindow.remembered(s.lastUserText) + " [old screenshot omitted]"
             if prev == s.lastUserText || prev == omitted {
                 return ACPRequestPlan(reuseSession: true, system: system, prompt: lastText, lastUserText: lastText, jpeg: jpeg)
             }
