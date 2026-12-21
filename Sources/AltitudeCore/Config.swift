@@ -147,6 +147,9 @@ public struct Settings: Codable, Sendable {
     /// How closely a turn must match your voice, 0–1. Higher ignores more; too high may ignore you.
     public var voiceMatch: Double = 0.42
 
+    /// Other programs you run (Claude Code) may read and use the Mac through Daedalus: see `ControlServer`.
+    public var agentControl: Bool = false
+
     public init() {}
 
     /// `ALTITUDE_TRIAL={"provider":"openrouter","model":"...","thinking":"none","host":"..."}`: uses that model for this launch only.
@@ -193,7 +196,7 @@ extension Settings {
         actionSpeed = v("actionSpeed", actionSpeed); modelSpeed = v("modelSpeed", modelSpeed)
         keepFocus = v("keepFocus", keepFocus); autoListen = v("autoListen", autoListen); hotkey = v("hotkey", hotkey); if hotkey == Hotkey(modifiers: 0x1000) { hotkey = Hotkey() }   // ⌃Space was the default before 1.0
         muteHotkey = v("muteHotkey", muteHotkey); micKeyMutes = v("micKeyMutes", micKeyMutes)
-        memory = v("memory", memory)
+        memory = v("memory", memory); agentControl = v("agentControl", agentControl)
         useMemory = v("useMemory", useMemory); sttModel = v("sttModel", sttModel)
         if sttModel == "ggml-base.en-q5_1.bin" { sttModel = "" }   // the pre-1.1 default: now the Mac's recommended model
         // `speakReplies` replaces `ttsEnabled` (off by default before 1.1), so spoken replies start on for everyone.

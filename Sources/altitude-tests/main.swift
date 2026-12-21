@@ -1437,5 +1437,25 @@ do {
     }
 }
 
+// Coding agents working through Daedalus (Control.swift): what they must be sure of first, and what a watch reports.
+do {
+    let unsure = { (a: [String: Any], l: String?, r: String?, b: String?) in ControlServer.needsSure(a, label: l, role: r, bundle: b) != nil }
+    for l in ["Send", "Delete", "Move to Trash", "Buy Now", "Place Order", "Submit", "Post", "Don't Save", "Book", "Confirm", "Sign up"] { check(unsure(["press": 1], l, "button", nil), "control: \(l) needs sure") }
+    for l in ["Save", "New Note", "Next week", "Back", "Sender", "Search"] { check(!unsure(["press": 1], l, "button", nil), "control: \(l) doesn't") }
+    check(unsure(["key": "return"], nil, nil, "com.apple.MobileSMS") && unsure(["key": "Enter"], nil, nil, "com.automattic.beeper.desktop"), "control: return in a chat sends")
+    check(!unsure(["key": "return"], nil, nil, "com.apple.TextEdit") && !unsure(["key": "return"], nil, nil, nil), "control: return elsewhere is fine")
+    check(unsure(["key": "cmd+return"], nil, nil, nil) && unsure(["key": "Cmd + Shift + D"], nil, nil, nil), "control: shortcuts that send")
+    check(unsure(["key": "cmd+delete"], nil, nil, nil) && unsure(["key": "cmd+option+backspace"], nil, nil, nil), "control: shortcuts that delete")
+    check(!unsure(["key": "cmd+s"], nil, nil, nil) && !unsure(["key": "backspace"], nil, nil, nil), "control: ordinary keys")
+    var a = ControlServer.Snapshot(), b = ControlServer.Snapshot()
+    a.apps = ["Finder", "Notes"]; b.apps = ["Finder", "Mail"]; a.front = "Finder"; b.front = "Mail"
+    a.windows = [1: "Finder — A", 2: "Notes — B"]; b.windows = [1: "Finder — C", 3: "Mail — Inbox"]
+    a.files = ["/x": 1, "/y": 1]; b.files = ["/x": 2, "/z": 1]; b.clipboard = 1; b.notes = ["Hi"]
+    let h = ControlServer.happened(from: a, to: b).map { "\($0.0): \($0.1)" }
+    check(h == ["app: Mail opened", "app: Notes quit", "app: Mail is in front", "window: renamed: Finder — C", "window: shown: Mail — Inbox", "window: gone: Notes — B",
+                "clipboard: changed", "notification: Hi", "file: changed: /x", "file: new: /z", "file: gone: /y"], "control: what a watch reports: \(h)")
+    check(ControlServer.happened(from: b, to: b).isEmpty, "control: nothing happened")
+}
+
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

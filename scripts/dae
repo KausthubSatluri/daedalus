@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Use this Mac through Daedalus (Settings > "Let coding agents on this Mac use Daedalus" must be on).
+
+Read (works for windows behind others; no screenshot, no mouse):
+  dae state                              front app, windows on each screen, last input
+  dae look [APP] [--find WORDS] [--controls] [--all] [--where] [--window TITLE]    numbered elements
+  dae read [APP] [--window TITLE] [--visible] [--main] [--limit 20000]    only the words, also what's scrolled out of
+                                         view; --main: a web page without its menus
+  dae shot [APP] [--area X Y W H] [--scale 2] [--to FILE]    picture of one window, an area or the screen; prints its path
+Do (prints what changed):
+  dae press ID | "NAME" [APP] [--role button] [--mouse|--double|--right] [--action AXShowMenu] [--sure]
+  dae set ID|"NAME" "TEXT" [APP]         fill a field at once
+  dae type "TEXT" [APP] [--into ID]      real typing; line breaks never send
+  dae key cmd+s [APP]    dae menu APP File "New Note"    dae open APP|URL    dae quit APP
+  dae click X Y    dae act '{"scroll":[x,y,-10]}' [APP]    dae system "volume 20%"
+Wait and watch:
+  dae wait [APP] --text WORDS | --gone WORDS | --title WORDS | --change [--timeout 30]
+  dae watch [APP] [--kinds app,window,notification,clipboard,file,task] [--until WORDS] [--timeout 3600] [--folder DIR]
+Hand over a whole task to Daedalus's own model (costs its quota):
+  dae task "Open Calculator and work out 12 times 9" [--timeout 120]    dae answer yes|no    dae stop
+Several in one go (stops at the first failure):  dae batch '[{"do":"menu","app":"Notes","path":["File","New Note"]}, ...]'
+--sure is needed for anything that may send, buy or delete. --quiet skips the report of changes. --back returns to the app that was in front. --json prints the raw reply.
+Exit code: 0 done, 1 failed, 2 Daedalus isn't reachable, 3 timed out, 4 needs --sure."""
+import json, os, socket, sys
+
+SOCK = os.path.expanduser("~/Library/Application Support/Altitude/control.sock")
+FLAGS = {"controls", "raw", "main", "all", "where", "visible", "mouse", "double", "right", "sure", "quiet", "back", "change", "json"}
+NUMBERS = {"scale", "max", "timeout", "settle", "limit", "budget", "chars", "into", "screen", "width", "changes"}
+WORDS = {"find", "window", "role", "action", "text", "gone", "title", "kinds", "until", "folder", "to", "app"}
+
+
+def parse(argv):
+    o, rest, i = {}, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--": rest += argv[i + 1:]; break
+        if a.startswith("--") and len(a) > 2:
+            k, eq, v = a[2:].partition("=")
+            if k == "area": o["area"] = [float(x) for x in argv[i + 1:i + 5]]; i += 5; continue
+            if k in FLAGS: o[k] = True
+            elif k in NUMBERS | WORDS:
+                if not eq:
+                    i += 1
+                    if i >= len(argv): sys.exit(f"--{k} needs a value")
+                    v = argv[i]
+                try: o[k] = float(v) if k in NUMBERS else v
+                except ValueError: sys.exit(f"--{k} needs a number, not {v}")
+            else: sys.exit(f"unknown option --{k}; see dae --help")
+        else: rest.append(a)
+        i += 1
+    return o, rest
+
+
+def request(cmd, o, rest):
+    def need(n, how):
+        if len(rest) < n: sys.exit(f"usage: dae {how}")
+    o["do"] = cmd
+    def app(at):
+        if len(rest) > at: o.setdefault("app", rest[at])
+        if len(rest) > at + 1: sys.exit(f"too many words after {cmd}: {rest[at + 1:]} (quote names with spaces)")
+    if cmd in ("look", "read", "shot", "wait", "watch"): app(0)
+    elif cmd in ("state", "stop"): pass
+    elif cmd in ("press", "set"):
+        need(2 if cmd == "set" else 1, cmd + (' ID|"NAME" "TEXT" [APP]' if cmd == "set" else ' ID|"NAME" [APP]'))
+        o.update({"id": int(rest[0])} if rest[0].isdigit() else {"name": rest[0]})
+        if cmd == "set": o["text"] = rest[1]
+        app(2 if cmd == "set" else 1)
+    elif cmd in ("type", "key"): need(1, cmd + " TEXT [APP]"); o.update(do="act", action={cmd: rest[0]}); app(1)
+    elif cmd in ("open", "quit"): need(1, cmd + " APP"); o.update(do="act", action={cmd: " ".join(rest)})
+    elif cmd == "click": need(2, "click X Y"); o.update(do="act", action={("double" if o.pop("double", 0) else "right" if o.pop("right", 0) else "click"): [float(rest[0]), float(rest[1])]}); app(2)
+    elif cmd == "act": need(1, "act JSON [APP]"); o["action"] = json.loads(rest[0]); app(1)
+    elif cmd == "menu": need(3, "menu APP MENU ITEM..."); o.update(app=rest[0], path=rest[1:])
+    elif cmd in ("task", "system"): need(1, cmd + ' "WORDS"'); o["text"] = " ".join(rest)
+    elif cmd == "answer": need(1, "answer yes|no"); o["yes"] = rest[0] == "yes"
+    elif cmd == "batch": need(1, "batch JSON"); o["steps"] = json.loads(rest[0] if rest[0] != "-" else sys.stdin.read())
+    else: sys.exit(f"unknown command {cmd}; see dae --help")
+    return o
+
+
+def show(r, raw):
+    if raw: print(json.dumps(r, ensure_ascii=False)); return
+    for one in r.get("steps") if isinstance(r.get("steps"), list) else []:
+        if one.get("text"): print(one["text"])
+    if r.get("event") not in (None, "start", "end"): print(f"{r['event']}: {r['text']}", flush=True); return
+    if r.get("event") == "start": return
+    text = r.get("text") if r.get("ok") else "FAILED: " + r.get("error", "?")
+    if text: print(text.rstrip(), flush=True)
+    if "state" in r and "actions" in r: print(f"[{r['state']}, {r['seconds']} s, {r['steps']} looks] " + "; ".join(r["actions"][-15:]))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"): print(__doc__); return 0
+    o, rest = parse(sys.argv[2:])
+    raw = o.pop("json", False)
+    o = request(sys.argv[1], o, rest)
+    s = socket.socket(socket.AF_UNIX)
+    try: s.connect(SOCK)
+    except OSError: print("Daedalus isn't reachable: open it, and turn on \"Let coding agents on this Mac use Daedalus\" in its Settings.", file=sys.stderr); return 2
+    s.sendall(json.dumps(o).encode() + b"\n")
+    last = None
+    for line in s.makefile(encoding="utf-8"):
+        last = json.loads(line); show(last, raw)
+        if o["do"] != "watch" or last.get("event") == "end": break
+    if last is None: print("Daedalus closed the connection", file=sys.stderr); return 2
+    return 0 if last.get("ok") else 3 if last.get("timeout") else 4 if last.get("needs_sure") else 1
+
+
+if __name__ == "__main__":
+    try: sys.exit(main())
+    except KeyboardInterrupt: sys.exit(130)
+    except BrokenPipeError: sys.exit(0)

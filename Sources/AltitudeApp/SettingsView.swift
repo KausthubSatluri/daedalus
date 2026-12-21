@@ -43,6 +43,8 @@ struct GeneralSettings: View {
             }
             Section {
                 Toggle("Show what it's spending time on, beside the icon", isOn: $model.settings.showPhases)
+                Toggle("Let coding agents on this Mac use Daedalus", isOn: $model.settings.agentControl)
+                    .help("Programs you run, like Claude Code, can then read your windows, press buttons and type through Daedalus.")
                 Toggle("Remember preferences you mention", isOn: $model.settings.useMemory)
                 if model.settings.memory.isEmpty {
                     Text("Nothing yet. When you say something like “use Apple Mail for email”, Daedalus keeps it here.")

@@ -1,0 +1,7 @@
+<!doctype html><title>Dae form</title><h1>Trip form</h1><form onsubmit="event.preventDefault();document.getElementById('o').textContent='Saved: '+JSON.stringify(Object.fromEntries(new FormData(this)))">
+<label>Name <input name=name></label><label>Notes <textarea name=notes></textarea></label>
+<label>City <select name=city><option>Boston<option>Pittsburgh<option>Dallas</select></label>
+<label><input type=checkbox name=news> Newsletter</label> <label><input type=radio name=r value=a> Window seat</label><label><input type=radio name=r value=b> Aisle seat</label>
+<label>Date <input type=date name=d></label><label>How many <input type=range min=0 max=10 name=n></label><label>PIN <input type=password name=p></label>
+<button>Keep draft</button> <button type=button onclick="setTimeout(()=>document.getElementById('o').textContent='Loaded after 2 s',2000)">Load slowly</button></form><p id=o></p>
+<div onclick="document.getElementById('o').textContent='div clicked'" style="cursor:pointer">Clickable words</div>

@@ -75,13 +75,28 @@ final class AppModel: ObservableObject {
         agent?.input.speed = settings.actionSpeed
         VoicePrint.threshold = Float(settings.voiceMatch)
         MicKey.shared.update(self)
+        if ready { updateControl() }
         if voiceSetup == nil { listener?.voice = settings.onlyMyVoice ? voicePrint : nil }
         if asleep, !settings.wakeByName { asleep = false; releaseVoice(); log("asleep: not listening") }
         else if !asleep, settings.wakeByName, ready { sleepUntilCalled() }
     }
     private var ready = false
     /// The app has finished launching.
-    func launched(_ args: [String]) { ready = args.count <= 1 || args.contains("--asleep"); if ready { sleepUntilCalled() } }
+    func launched(_ args: [String]) { ready = args.count <= 1 || args.contains("--asleep"); if ready { sleepUntilCalled(); updateControl() } }
+
+    /// Coding agents on this Mac may work through Daedalus while this is on.
+    private func updateControl() {
+        let c = ControlServer.shared
+        guard settings.agentControl else { c.stop(); return }
+        guard !c.isOn else { return }
+        c.log = { line in Task { @MainActor in AppModel.shared.log(line) } }
+        c.settings = { await MainActor.run { AppModel.shared.settings } }
+        c.isWorking = { await MainActor.run { AppModel.shared.working } }
+        c.startTask = { text in Task { @MainActor in OverlayController.shared.show(listen: false); AppModel.shared.send(text) } }
+        c.stopTask = { Task { @MainActor in AppModel.shared.stop() } }
+        c.answer = { ok in Task { @MainActor in ControlServer.shared.note("answered"); AppModel.shared.confirm(ok) } }
+        c.start()
+    }
 
     // MARK: Only your voice
 
@@ -194,6 +209,7 @@ final class AppModel: ObservableObject {
             return
         }
         log("\(e)")
+        ControlServer.shared.note("\(e)")
         switch e {
         case .status(let s): withAnimation(Motion.quick) { status = s }
         case .title(let t): withAnimation(Motion.quick) { title = t; if working { status = "Working" } }   // a new step clears "Retrying" etc.

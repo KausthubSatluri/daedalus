@@ -4,7 +4,10 @@
 # then installs the app to ~/Applications.
 #   UNIVERSAL=0 scripts/build-app.sh   # native arch only (faster)
 #   INSTALL=0   scripts/build-app.sh   # skip installing
+#   QUICK=1     scripts/build-app.sh   # this Mac only, no .zip or .dmg, and only what changed is compiled (a slower
+#                                      debug build): for trying a change. Finish with a full build.
 set -eu
+CONFIG=release; [ "${QUICK:-0}" = 1 ] && UNIVERSAL=0 && CONFIG=debug
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 VERSION="${VERSION:-1.1.1}"
@@ -13,8 +16,9 @@ DIST="$ROOT/dist"; APP="$DIST/Daedalus.app"
 # Universal only if every static lib carries both slices (scripts/bootstrap.sh builds them).
 ARCHS="--arch arm64"
 if [ "${UNIVERSAL:-1}" = 1 ] && lipo -info vendor/whisper/lib/libwhisper.a | grep -q x86_64; then ARCHS="--arch arm64 --arch x86_64"; fi
-swift build -c release $ARCHS --product AltitudeApp
-BIN=$(swift build -c release $ARCHS --show-bin-path)
+[ $CONFIG = debug ] && ARCHS=""
+swift build -c $CONFIG $ARCHS --product AltitudeApp
+BIN=$(swift build -c $CONFIG $ARCHS --show-bin-path)
 
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN/AltitudeApp" "$APP/Contents/MacOS/Daedalus"
@@ -25,12 +29,15 @@ for b in "$APP/Contents/MacOS/Daedalus"; do
 done
 
 # Icon, rendered from the same code as the in-app logo.
+ICON="$APP/Contents/Resources/Daedalus.icns"
+if [ $CONFIG = debug ] && [ -f "$HOME/Applications/Daedalus.app/Contents/Resources/Daedalus.icns" ]; then cp "$HOME/Applications/Daedalus.app/Contents/Resources/Daedalus.icns" "$ICON"; else
 ICONSET="$DIST/Daedalus.iconset"; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   "$BIN/AltitudeApp" --render-logo "$ICONSET/icon_${s}x${s}.png" $s
   "$BIN/AltitudeApp" --render-logo "$ICONSET/icon_${s}x${s}@2x.png" $((s * 2))
 done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Daedalus.icns"; rm -rf "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$ICON"; rm -rf "$ICONSET"
+fi
 
 # The English speech model (57 MB) ships inside the app, so voice works offline on first use.
 STT="vendor/models/ggml-base.en-q5_1.bin"
@@ -72,10 +79,12 @@ codesign --force --sign "${REL:--}" --identifier dev.altitude.Altitude "$APP"
 echo "release signed with: ${REL:-ad-hoc}"
 codesign --verify --deep --strict "$APP"
 
+if [ "${QUICK:-0}" != 1 ]; then
 rm -f "$DIST/Daedalus.zip" "$DIST/Daedalus.dmg"
 ditto -c -k --keepParent "$APP" "$DIST/Daedalus.zip"
 STAGE="$DIST/dmg"; rm -rf "$STAGE"; mkdir -p "$STAGE"; cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname Daedalus -srcfolder "$STAGE" -ov -format UDZO "$DIST/Daedalus.dmg"; rm -rf "$STAGE"
+fi
 
 if [ "${INSTALL:-1}" = 1 ]; then
   mkdir -p "$HOME/Applications"
@@ -92,4 +101,4 @@ if [ "${INSTALL:-1}" = 1 ]; then
   echo "installed: ~/Applications/Daedalus.app"
 fi
 lipo -info "$APP/Contents/MacOS/Daedalus"
-du -sh "$APP" "$DIST/Daedalus.zip" "$DIST/Daedalus.dmg"
+du -sh "$DIST"/Daedalus.*

@@ -82,6 +82,7 @@ public enum UIElements {
     }
 
     private static let ownersLock = NSLock()
+    static func ownersWithLock<T>(_ work: () -> T) -> T { ownersLock.withLock(work) }
     nonisolated(unsafe) private static var owners: [pid_t] = []
     nonisolated(unsafe) private static var ownersRead = Date.distantPast
     nonisolated(unsafe) private static var ownersBusy = false
