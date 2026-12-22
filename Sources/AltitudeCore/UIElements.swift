@@ -24,6 +24,10 @@ public enum UIElements {
         if f.contains(e.frame.insetBy(dx: 1, dy: 1)) && f.width * f.height <= e.frame.width * e.frame.height * 6 { return true }   // its wrapper
         let label = [attr(hit, kAXTitleAttribute), attr(hit, kAXDescriptionAttribute), attr(hit, kAXValueAttribute)].compactMap { $0 as? String }
         if label.contains(where: { !$0.isEmpty && (e.label.hasPrefix($0.prefix(20)) || $0.hasPrefix(e.label.prefix(20))) }) { return true }
+        // Drawn by the app itself on one big surface (Chess's pieces): macOS only finds the surface. Not in browsers, where a hidden tab lies under the page.
+        var owner: pid_t = 0; AXUIElementGetPid(hit, &owner)
+        if label.allSatisfy(\.isEmpty), f.contains(e.frame.insetBy(dx: 1, dy: 1)), ["AXGroup", "AXWindow", "AXUnknown", "AXLayoutArea", "AXOpaqueProviderGroup"].contains(attr(hit, kAXRoleAttribute) as? String ?? ""),
+           let b = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier, !browsers.contains(b), !isChromium(owner) { return true }
         // Overlaps it heavily (a sibling layer of the same control): fine. Something else entirely: covered.
         let overlap = f.intersection(e.frame)
         return !overlap.isNull && overlap.width * overlap.height >= 0.6 * min(f.width * f.height, e.frame.width * e.frame.height)

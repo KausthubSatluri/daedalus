@@ -616,6 +616,8 @@ public final class Agent: @unchecked Sendable {
                     }
                 }
             }
+            // Typing, "next" and "expect" wait by themselves for what they need.
+            if a["wait"] != nil, i > 0, i + 1 < review.actions.count, scriptedModel == nil, !settings.dryRun, review.actions[i - 1]["open"] == nil, case let n = review.actions[i + 1], n["type"] != nil || n["next"] != nil || n["expect"] != nil { continue }
             // "Open Terminal, wait 1 s, type": waits for its window, not for the clock.
             if i > 0, let w = a["wait"].flatMap({ Self.nums([$0]).first }), i < review.actions.count - 1, !settings.dryRun, let o = review.actions[i - 1]["open"] as? String, !o.contains("://") {
                 emitAction("wait up to \(w)")
@@ -1011,7 +1013,11 @@ public final class Agent: @unchecked Sendable {
         emit(.step("preparing: \(said)"))
         let display = Screen.displayID(), width = settings.screenshotWidth, provider = settings.active, began = Date(), system = systemPrompt, context = context, told = told
         let pid = InputDriver.appShowing(in: CGDisplayBounds(display)) ?? InputDriver.appInFront()?.processIdentifier
-        let sight = Task.detached { await Sight.read(pid: pid, display: display, width: width) }
+        let had = lock.withLock { glanced.flatMap { Date().timeIntervalSince($0.at) < 1.6 && $0.pid == pid ? $0.sight : nil } }
+        let sight = Task.detached { () -> Sight in
+            if let s = await had?.value, s.title == Sight.front().title { return s }
+            return await Sight.read(pid: pid, display: display, width: width)
+        }
         let task = Task { () throws -> (String, Usage) in
             let seen = await sight.value
             guard seen.tells else { return ("{\"look\":true}", Usage()) }
@@ -1027,6 +1033,15 @@ public final class Agent: @unchecked Sendable {
             }
         }
         lock.withLock { prepared?.task.cancel(); early?.task.cancel(); early = nil; prepared = Prepared(key: k, note: note, began: began, sight: sight, task: task) }
+    }
+
+    private var glanced: (at: Date, pid: pid_t?, sight: Task<Sight, Never>)?
+    /// While you're speaking: reads the window now, so the request can go out the moment you pause (0.1-0.25 s sooner).
+    public func glance() {
+        guard Sight.on, scriptedModel == nil, settings.active.kind == .antigravity, !lock.withLock({ loop != nil || (glanced.map { Date().timeIntervalSince($0.at) < 1 } ?? false) }) else { return }
+        let display = Screen.displayID(), width = settings.screenshotWidth
+        let pid = InputDriver.appShowing(in: CGDisplayBounds(display)) ?? InputDriver.appInFront()?.processIdentifier
+        lock.withLock { glanced = (Date(), pid, Task.detached { await Sight.read(pid: pid, display: display, width: width) }) }
     }
 
     /// A way that worked for a request like this one.
@@ -1323,7 +1338,13 @@ public final class Agent: @unchecked Sendable {
                 return "\(o) was opened but isn't in front (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app") is); something may be blocking it"
             }
             guard InputDriver.open(o) else { return "no app or link named \"\(o)\" could be opened" }
-            try await Task.sleep(nanoseconds: 600_000_000)
+            // Until the app it opens in is in front with a window: reading at once gave the words of the app before.
+            let target = URL(string: o).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }?.standardizedFileURL, t0 = Date()
+            try await Task.sleep(nanoseconds: target == nil ? 600_000_000 : 100_000_000)
+            while let target, Date().timeIntervalSince(t0) < 3 {
+                if let f = NSWorkspace.shared.frontmostApplication, f.bundleURL?.standardizedFileURL == target, UIElements.attr(AXUIElementCreateApplication(f.processIdentifier), kAXFocusedWindowAttribute) != nil { try await Task.sleep(nanoseconds: 250_000_000); break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
         }
         else if let v = a["press"] {
             guard let n = nums([v]).first.map(Int.init), n >= 1, n <= elements.count else { return "no UI element \(v) in this step's list" }

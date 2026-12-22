@@ -557,6 +557,7 @@ final class AppModel: ObservableObject {
     /// Live transcript under the pill: drafts while you talk (shown only, never acted on), then the final words.
     func hear(_ text: String, final: Bool) {
         log(final ? "heard(\(text))" : "hearing(\(text))")
+        if !final, !working { agent?.glance() }
         if !final { CLIModel.warm(settings.active) }   // it exits after a quiet minute: start it again while you're still talking
         withAnimation(Motion.quick) { heard = text }
         heardHide?.cancel()

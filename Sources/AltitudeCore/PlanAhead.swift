@@ -14,6 +14,7 @@ public enum PlanAhead {
         """
     static let rule = """
         2. Plan ahead: every look at the screen costs the user 2-3 seconds, so when you know the app, send the whole sequence in one reply. Link the parts with "menu", "next" and "expect": each is checked on the real screen, and if one doesn't match, the rest is not run and you get a new screenshot. Example: {"key":"cmd+n"},{"expect":"Untitled"},{"type":"Hello"}. After the screen changes never use "press" numbers or x,y from this screenshot. Stop and look only when you must read something, choose between results, don't know the names, or are about to close, delete, send or pay. With done=true, end on an "expect" if the result could fail.
+        Typing beats pressing on-screen keys one by one (Calculator: type 18*64 and return). No "wait" before type, next, expect or read: they wait by themselves.
         Daedalus checks these itself and tells you when one fails: press, next, menu, expect, select, open, quit, new, and scroll to words. So don't look again only to confirm one: if it completes the request, set done=true in that same reply. If you can work out what will show (the result of a sum, a window's title, the month you go to), end with {"expect":"that"} and done=true instead of looking.
         """
 
