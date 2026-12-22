@@ -259,7 +259,8 @@ public actor Antigravity {
                 if race.closed(n) { feed.finish() }
             }
             let firstAsk = Task { await ask(0, session) }
-            let model = config.model, hedge = hedgeAfter, system = plan.system + "\nDo not call any tools, read files, or run commands. Reply with ONE JSON object only."
+            // A request without a picture begins sooner (1.3 s; one in twenty over 2.0), so it's late sooner.
+            let model = config.model, hedge = plan.jpeg == nil ? hedgeAfter * 0.73 : hedgeAfter, system = plan.system + "\nDo not call any tools, read files, or run commands. Reply with ONE JSON object only."
             let secondAsk = Task {
                 try await Task.sleep(nanoseconds: UInt64(hedge * 1e9))
                 guard race.enter(), let s2 = try? await c.newSession(system: system, model: model) else { return }

@@ -145,7 +145,7 @@ extension Agent {
     func pressNext(_ label: String, frame: Frame, timeout: Double = 4) async throws -> String? {
         if PlanAhead.mustLookFirst(label) { return "\"\(label)\" has consequences, so it isn't pressed unseen: look at this screenshot, then press it if it's right" }
         let start = Date()
-        var last: UIElement?, several = 0
+        var last: UIElement?, several = 0, severalSince: Date?
         while Date().timeIntervalSince(start) < timeout {
             let now = await look(frame).elements
             try Task.checkCancellation()
@@ -160,8 +160,10 @@ extension Agent {
                     return nil
                 }
                 last = e; several = 0
-            case .several(let n): several = n; last = nil
-            case .none: several = 0; last = nil
+            case .several(let n):
+                several = n; last = nil; severalSince = severalSince ?? Date()
+                if Date().timeIntervalSince(severalSince!) > 0.8 { return "\(n) things are called \"\(label)\": press the right one" }   // more waiting won't tell them apart
+            case .none: several = 0; last = nil; severalSince = nil
             }
             try await Task.sleep(nanoseconds: 60_000_000)
         }

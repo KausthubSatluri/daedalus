@@ -50,6 +50,25 @@ public struct Sight: Sendable {
         return s
     }
 
+    func same(_ o: Sight) -> Bool { pid == o.pid && title == o.title && words == o.words && elements.map(PlanAhead.key) == o.elements.map(PlanAhead.key) }
+
+    /// The window once it has changed and stopped changing, told from its own text: about 0.25 s, against 0.7 for pictures and the read after it.
+    /// Nil when that can't be told this way (a page still loading, nothing changed yet): then the pictures decide.
+    /// `sure`: the last action already waited for its result ("expect"), so no change needs to be seen.
+    static func settled(after old: Sight, sure: Bool, display: CGDirectDisplayID, width: Int) async -> Sight? {
+        let t0 = Date(); var last: Sight?
+        while Date().timeIntervalSince(t0) < 0.9, !Task.isCancelled {
+            guard let pid = InputDriver.appShowing(in: CGDisplayBounds(display)) else { return nil }
+            if Settle.isBrowser(pid), UIElements.pageLoading(app: pid) != false { return nil }
+            let now = await read(pid: pid, display: display, width: width)
+            guard now.tells else { return nil }
+            if let l = last, l.same(now), sure || !now.same(old) { return now }
+            last = now
+            try? await Task.sleep(nanoseconds: 70_000_000)
+        }
+        return nil
+    }
+
     /// The window in front now: its app and title, to tell whether an answer prepared a moment ago is still about what's on screen.
     static func front() -> (pid: pid_t, title: String) {
         guard let pid = InputDriver.appInFront()?.processIdentifier else { return (0, "") }

@@ -82,6 +82,7 @@ public final class Agent: @unchecked Sendable {
     /// The first plan, asked for before you finished speaking, with what was on screen then.
     private struct Prepared { var key: String, note: String?, began: Date, sight: Task<Sight, Never>, task: Task<(String, Usage), Error> }
     private var prepared: Prepared?
+    private var nextSight: (sight: Sight, at: Date)?   // what the last step's settling read: the next step starts from it
     private var needsPicture = false         // this task turned out to need the screenshot: every step gets it from here on
     private var calm = false                 // what went into `feedback` is only information: no picture and no thinking needed for it
     private var lastAsked: (text: String, at: Date)?   // the request before this one
@@ -194,7 +195,7 @@ public final class Agent: @unchecked Sendable {
         var pending = takeInbox()
         var steps = 0, failures = 0
         if let g = goal.last { lastAsked = (g, Date()) }
-        goal = []; pages = ""; trace = []; looks = 0; cameByRoute = false; failedOnce = false; taskStart = Date(); actedSteps = 0; verifying = false; verified = false; newTask = true; needsPicture = false; calm = false; progress = []; findings = []; recent = []; recentNotes = []; escalate = false; input.clickPid = nil
+        goal = []; pages = ""; trace = []; looks = 0; cameByRoute = false; failedOnce = false; taskStart = Date(); actedSteps = 0; verifying = false; verified = false; newTask = true; needsPicture = false; nextSight = nil; calm = false; progress = []; findings = []; recent = []; recentNotes = []; escalate = false; input.clickPid = nil
         plan = ""; feedback = []; badReplies = 0; idleSteps = 0; lastSay = ""
         // Simple commands skip the screenshot and the model.
         // A request with a note on other ways it was heard goes to the model, except when it only asks for a fact.
@@ -382,7 +383,8 @@ public final class Agent: @unchecked Sendable {
             let was = await p.sight.value, now = Sight.front()
             if was.pid == now.pid, was.title == now.title { ready = p } else { emit(.step("prepared for another window: not used")) }
         }
-        var sight: Sight? = inWords ? (ready != nil ? await ready!.sight.value : await Sight.read(pid: frontPid, display: display, width: settings.screenshotWidth)) : nil
+        let known0 = nextSight.flatMap { Date().timeIntervalSince($0.at) < 0.4 && $0.sight.frame.displayID == display ? $0.sight : nil }; nextSight = nil
+        var sight: Sight? = inWords ? (ready != nil ? await ready!.sight.value : known0 != nil ? known0 : await Sight.read(pid: frontPid, display: display, width: settings.screenshotWidth)) : nil
         if first, ready == nil, let p = lock.withLock({ prepared }) { emit(.step("prepared for other words: \(p.key)\(p.note ?? "")")) }
         if let s = sight, !s.tells { sight = nil; ready = nil; emit(.step("little to read in this window: the picture")) }
         let elementTask = inMissionControl || light || sight != nil ? nil : Task.detached { UIElements.collect(app: frontPid, area: elementArea) }
@@ -448,7 +450,7 @@ public final class Agent: @unchecked Sendable {
         }
         // Measured: a plain request drew 120-170 tokens of thinking before the same plan. After something went wrong it may think.
         if first { text += Self.hint(goal.last ?? "") }
-        text += hadFeedback || badReplies > 0 ? "\nThink briefly only if you need to." : "\nNo thinking, no analysis: the first thing you write is {."
+        text += hadFeedback || badReplies > 0 ? "\nThink briefly only if you need to." : Self.closing
         var provider = settings.active
         // Stuck (looping, failed actions, an unusable reply): one step with the stronger model, then back.
         let escalated = escalate && provider.kind == .claudeCode && ["", "haiku"].contains(provider.model.lowercased())
@@ -468,6 +470,11 @@ public final class Agent: @unchecked Sendable {
         let reply: String
         emit(.step(String(format: "timing: elements %.2fs (%d), prepared %.2fs after shot", tElements, elements.count, Date().timeIntervalSince(tShot)) + " | model: \(scriptedModel == nil ? provider.logName : "scripted")"))
         emit(.phase(.thinking))
+        // What it looks like before the first action, taken while the model thinks instead of between its answer and the click.
+        let showing = frame.displayID
+        let pre = settings.dryRun || scriptedModel != nil || light ? nil : Task { () -> ([UInt8]?, String?) in
+            async let u = Settle.address(display: showing); let p = try? await Screen.small(display: showing); return (p, await u)
+        }
         looks += 1
         // The same request as one that worked: its way is taken without asking the model. If a part fails, the model takes over.
         let known = first && zoom == nil && scriptedModel == nil && !settings.dryRun && goal.count == 1 ? Routes.same(goal[0], in: Routes.all()) : nil
@@ -568,12 +575,22 @@ public final class Agent: @unchecked Sendable {
                     break
                 }
             }
-            if a["type"] != nil, i > 0, !settings.dryRun, let rest = Self.restBeforeTyping(after: review.actions[i - 1]) {
+            // A field just clicked: typing starts once it has the keyboard, not after a fixed rest.
+            var focused = false
+            if a["type"] != nil, i > 0, !settings.dryRun, scriptedModel == nil, let e = pressed(review.actions[i - 1], elements: elements, frame: actFrame, normalized: norm), ["field", "search", "text area", "combo"].contains(e.role),
+               let app = InputDriver.appInFront() {
+                let ax = AXUIElementCreateApplication(app.processIdentifier), t0 = Date(); AXUIElementSetMessagingTimeout(ax, 0.2)
+                while !focused, Date().timeIntervalSince(t0) < 0.3 {
+                    if let f = UIElements.attr(ax, kAXFocusedUIElementAttribute).flatMap({ UIElements.frame($0 as! AXUIElement) }), f.insetBy(dx: -8, dy: -8).contains(e.center) || e.frame.insetBy(dx: -8, dy: -8).contains(CGPoint(x: f.midX, y: f.midY)) { focused = true }
+                    try await Task.sleep(nanoseconds: 40_000_000)
+                }
+            }
+            if a["type"] != nil, i > 0, !focused, !settings.dryRun, let rest = Self.restBeforeTyping(after: review.actions[i - 1]) {
                 try await Task.sleep(nanoseconds: UInt64(rest * 1e9))
             }
             // After something that opens a field (a menu, a shortcut, a button), type only once a field has the keyboard: a folder came out
             // without its first letter, another kept its name "untitled folder".
-            if let text = a["type"] as? String, i > 0, !settings.dryRun, scriptedModel == nil, let before = review.actions.prefix(i).last(where: { $0["wait"] == nil }), before["type"] == nil, let app = InputDriver.appInFront() {
+            if let text = a["type"] as? String, i > 0, !focused, !settings.dryRun, scriptedModel == nil, let before = review.actions.prefix(i).last(where: { $0["wait"] == nil }), before["type"] == nil, let app = InputDriver.appInFront() {
                 let ax = AXUIElementCreateApplication(app.processIdentifier), t0 = Date(), finder = app.bundleIdentifier == "com.apple.finder"
                 while Date().timeIntervalSince(t0) < (finder ? 2.5 : 1) {
                     if let f = UIElements.attr(ax, kAXFocusedUIElementAttribute), let r = UIElements.attr(f as! AXUIElement, kAXRoleAttribute) as? String,
@@ -592,9 +609,11 @@ public final class Agent: @unchecked Sendable {
                 }
                 let next = i + 1 < review.actions.count ? review.actions[i + 1] : nil
                 if next == nil || (next?["wait"] != nil && i + 2 == review.actions.count), Settle.patience(after: a) > 0 || next != nil {
+                    if i == 0, let pre { (before, address) = await pre.value } else {
                     async let was = Settle.address(display: frame.displayID)
                     before = try? await Screen.small(display: frame.displayID)
                     address = await was
+                    }
                 }
             }
             // "Open Terminal, wait 1 s, type": waits for its window, not for the clock.
@@ -617,7 +636,7 @@ public final class Agent: @unchecked Sendable {
             if let blocked { problem = blocked } else { problem = try await perform(a, frame: actFrame, normalized: norm) }
             if let err = problem {
                 failed.append("action \(i + 1) \(Self.compactJSON(a, fallback: "")): \(err)")
-                calm = err.contains(Self.asking)   // it says exactly what's in the way
+                calm = [Self.asking, "things are called \"", "didn't appear within"].contains { err.contains($0) }   // it says exactly what's in the way
                 // The rest counted on this one: "open Find My" failed, and the cmd+q after it quit Claude.
                 if i < review.actions.count - 1 { feedback.append("The actions after the failed one were NOT run.") }
                 break
@@ -745,6 +764,20 @@ public final class Agent: @unchecked Sendable {
         if (acted && !screenRead) || hold != nil, !done, settings.dryRun == false {
             let start = Date()
             var why = "old rule"
+            // A window given as text is watched as text.
+            if let old = sight, failed.isEmpty, hold == nil, let last = review.actions.last {
+                let sure = last["expect"] != nil
+                if let now = await Sight.settled(after: old, sure: sure, display: frame.displayID, width: settings.screenshotWidth) {
+                    nextSight = (now, Date()); emit(.step(String(format: "settled in %.2fs (its text)", Date().timeIntervalSince(start)))); return done
+                }
+                try Task.checkCancellation()
+            }
+            // Test: is the window read right after the actions the one that's there once it has settled?
+            let soon = Self.testing && sight != nil ? await Sight.read(pid: InputDriver.appShowing(in: CGDisplayBounds(frame.displayID)), display: frame.displayID, width: settings.screenshotWidth) : nil
+            defer { if let soon { Task { [weak self] in
+                let later = await Sight.read(pid: InputDriver.appShowing(in: CGDisplayBounds(frame.displayID)), display: frame.displayID, width: 1512)
+                self?.emit(.step("soon: same title \(soon.title == later.title), controls \(soon.elements.map(PlanAhead.key) == later.elements.map(PlanAhead.key)) \(soon.elements.count)/\(later.elements.count), words \(soon.words == later.words)"))
+            } } }
             if Self.settles { why = try await Settle.wait(display: frame.displayID, from: address, before: before,
                 patience: Settle.patience(after: failed.isEmpty ? review.actions.last { $0["wait"] == nil } : nil), hold: failed.isEmpty ? hold : nil, alone: review.actions.count == 1) } else {
                 var last: UInt64?
@@ -984,7 +1017,7 @@ public final class Agent: @unchecked Sendable {
             guard seen.tells else { return ("{\"look\":true}", Usage()) }
             var text = "NEW REQUEST (earlier requests are finished; do not redo or re-answer them, use them only as context). User: " + said + (note.map { " " + $0 } ?? "")
             if !told.isEmpty { text += "\nWhat you told the user recently (facts in these still hold; don't ask for what you already know): " + told.joined(separator: " | ") }
-            text += Self.inWords(seen, away: Screen.appsOutOfView()) + Self.hint(said) + "\nNo thinking, no analysis: the first thing you write is {."
+            text += Self.inWords(seen, away: Screen.appsOutOfView()) + Self.hint(said) + Self.closing
             try Task.checkCancellation()
             var client = ChatClient(provider); client.maxTokens = 1024
             var raw = "", started = false
@@ -1001,6 +1034,9 @@ public final class Agent: @unchecked Sendable {
         guard let r = Routes.match(request, in: Routes.all()) else { return "" }
         return "\nA way that worked before for \"\(r.asked.prefix(100))\": " + r.steps.joined(separator: ",") + ". If it fits this request, send all of it now in one reply, then {\"read\":\"screen\"} if the answer is to be read there."
     }
+
+    static let closing = "\nSend every action you can already name, to the end of the request. If they complete it, set done=true and give the result in \"say\" now: each one is checked as it runs, and you're asked again if one fails."
+        + "\nNo thinking, no analysis: the first thing you write is {."
 
     static func readsScreen(_ v: Any?) -> Bool { screenWait(v) != nil }
     /// "screen" or "screen | min, hr": the words to wait for, none in the first case. Nil when it isn't about the screen.
@@ -1389,7 +1425,8 @@ public final class Agent: @unchecked Sendable {
         input.clickPid = nil
         if app.bundleIdentifier == "com.apple.finder" { UIElements.closeWindows(of: app.processIdentifier); return nil }
         _ = app.terminate()
-        for i in 0..<60 where !app.isTerminated {
+        for _ in 0..<12 where !app.isTerminated { try? await Task.sleep(nanoseconds: 25_000_000) }
+        for i in 3..<60 where !app.isTerminated {
             try? await Task.sleep(nanoseconds: 100_000_000)
             // "Save changes?": known after half a second instead of after six, and brought to the front, where it has to be answered.
             let pid = app.processIdentifier
@@ -1403,6 +1440,7 @@ public final class Agent: @unchecked Sendable {
     }
 
     static let asking = "is asking"
+    static let testing = ProcessInfo.processInfo.environment["ALTITUDE_TEST_SOON"] == "1"
 
     /// Whether anything on screen changed after a click, looked at for up to 1.2 s.
     static func reacted(display: CGDirectDisplayID, before: [UInt8], address: String?) async throws -> Bool {
