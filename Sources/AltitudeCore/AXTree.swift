@@ -115,6 +115,7 @@ public final class AXTree: @unchecked Sendable {
         for i in l.items {
             let words = i.value.isEmpty ? i.label : i.label.isEmpty || i.value.hasPrefix(i.label) ? i.value : "\(i.label): \(i.value)"
             if words.isEmpty || lines.last == words { continue }
+            if i.selected, i.role != "text" { lines.append(words + " (selected)"); last = i; continue }
             // A paragraph comes in pieces, split at every link: put them back on one line.
             if let p = last, ["text", "link"].contains(p.role), ["text", "link"].contains(i.role), !p.frame.isNull, !i.frame.isNull, i.frame.minY < p.frame.maxY - 3, i.frame.maxY > p.frame.maxY - 8, !lines.isEmpty {
                 lines[lines.count - 1] += (words.first.map { ",.;:)!?'’]".contains($0) } == true || lines.last!.hasSuffix("(") || lines.last!.hasSuffix("[") ? "" : " ") + words

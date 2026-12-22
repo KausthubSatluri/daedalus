@@ -4,12 +4,36 @@ Goal: real tasks in 20% of the time they took, without giving up a right answer.
 6.5 s the first time (-70%), about 4 s when a remembered way is taken (-77%). Most tasks were timed once or twice, so single numbers are
 rough. A real spoken clean-up session showed much less gain: it was mostly one-step requests, still about 3 s each.
 
+## Round two (2026-12-22): requests the model handles all the way
+Requests about what's on screen, on real apps and pages. @@RESULTS@@
+
+What did it, largest first:
+1. **The window as text, not a picture** (`Sight`). A picture adds 0.5 s to the wait for the first word, whatever its size; the length of the text doesn't matter (12k or 18k tokens:
+   the same). So a step gets the front window's controls and words, and the model answers `{"look":true}` when it needs to see (a color, a drawing, an app that tells macOS nothing).
+   After that the task keeps getting pictures. Requests with words like "color" or "circle" get the picture at once. First word: 2.0 s before (1 in 10 over 2.7), 1.3 s now (1.7).
+2. **The head start for everything** (`Agent.prepare`, `Listener.onPause`). The first plan is asked for 0.2-0.3 s into a pause, with the window (or the screenshot) as it is then, about
+   0.6-0.9 s before the turn is over. Used only when the finished words and the window are the same; press targets are still checked on screen before the click.
+3. **Done in the same reply.** Said as the last line of every request: name every action to the end, and set done when they complete it, since each one is checked. The same words
+   higher up in the prompt changed little. Opening a settings sheet went from two or three looks to one.
+4. **Local checks instead of a look**: a click counts once something on screen changed (0.02% of the picture, up to 1.2 s); a double-click on a listed item, a thumbnail in Mission Control.
+5. **Waits that end when the thing is there**: the window's own text tells when it has settled (0.3-0.8 s with the next step's reading in it), typing starts when the clicked field has the
+   keyboard, a wrong guess in `next`/`expect` ends once the window has been still for 1.3 s instead of after 4 s, an app asking about unsaved work is noticed after 0.4 s instead of 6.
+6. **Straight to named words**: `AXScrollToVisible` on the element instead of a screenful at a time (3.0 to 1.6 s, 2.3 to 1.0 s).
+
+Wrong before, found by checking the outcome: a link over two lines was clicked in the empty middle of its box; Calculator took only the first digit of each chunk typed; a row was pressed
+instead of the link in it; menu items beyond the window's edge weren't seen, and clicking one brought the window behind it forward. All four were reported as done.
+
+Tried, without gain: replacing the CLI's own 5k tokens of system prompt (1.15 s against 1.13), a much shorter prompt of ours with the picture (1.63 against 1.62).
+Left alone: ending a turn sooner. The reply isn't there before the turn is over anyway.
+
+`ALTITUDE_WORDS=0` gives pictures at every step again, for comparing.
+
 ## The three layers
 1. **No model**: the wording is recognised and there is one right way (0-2 s). `SystemCommand`, `QuickCommand`, `Routes`.
 2. **The model decides, code does the work**: it writes a whole document, or names the pages to read, once. Most of the gain came from here.
 3. **The model all the way**: new, visual or ambiguous. The slow part, most of real use, and the next thing to work on.
 
-## Where the time goes in layer 3
+## Where the time went in layer 3 (before round two)
 Each step: screenshot and element list, wait for the model's first word, the rest of its reply, actions, settling.
 
 | | 467 test steps | 39 steps of a real session |
@@ -32,7 +56,7 @@ So: fewer looks first, then an earlier start, then shorter waits. Faster settlin
 - Plan-ahead (`menu`, `next`, `expect`) existed before; `docs/parallel.md` has its rules.
 
 **Earlier start**
-- `Agent.prepare`: the first plan is asked for during the pause that ends a spoken sentence. The final words were known 0.64 s early (median) in 74%
+- (Round one; see round two for how it works now.) `Agent.prepare`: the first plan is asked for during the pause that ends a spoken sentence. The final words were known 0.64 s early (median) in 74%
   of 317 real requests. Only for requests that don't point at the screen (`needsNoScreen`), so it helped 2 of 24 in the real session.
 - The model's process is warm from launch and stays 10 minutes (it cost 1.2 s per cold start).
 
@@ -59,20 +83,13 @@ So: fewer looks first, then an earlier start, then shorter waits. Faster settlin
 - **Tasks nobody tuned for are the honest test**: six gave -78%, and showed a fault (storage was read while still being worked out).
 - Never work around a block: Screen Time limits, human checks and macOS permission pop-ups are told to the user.
 
-## Ideas for layer 3, by expected gain
-Estimates are guesses until measured.
-1. **Prepare with the picture.** Most real requests point at the screen ("close this", "click the second one"), so nothing is prepared for them. Take the
-   screenshot when the sentence sounds finished, ask with it, and use the answer only if the words and the screen are still the same. Up to 0.6-1.5 s off
-   every spoken request, also the one-step ones that gained nothing so far.
-2. **Bigger plans.** 35-46% of replies do one thing and look again. Go through those pairs in the logs: how often could the second action have been named already?
-   Then change the rule or the examples in the prompt, or let code continue when the next step is certain.
-3. **Confirm without the model.** 23-30% of replies have no action, and some only confirm. Where code can check the result (window gone, text there, page opened), finish without that look.
-4. **Overlap.** Ask for the next step from the first picture after the actions, while the screen settles; drop the answer if the screen changed in a way that matters. Costs quota.
-5. **Tails.** Ask twice earlier than 2.6 s, or at once for first steps. Measure what it costs in quota.
-6. **Fixed sleeps.** 20-odd in `Agent.swift` (0.1-1.5 s), and `quit` waits 6 s for an app that is showing a save dialog. Replace them with conditions.
-7. **Input size.** Every request is 15-20k tokens; about 11.7k are the Antigravity CLI's own and can't be removed. Ours is the prompt (about 14k characters), the element list and
-   the history. The real session's first word came 0.5 s later than in the tests: find out why (picture, history, list length, or the hour).
-8. **Settling**: 0.4 s median, 1.0-1.1 s for 1 in 10. Only the slow tail is worth work.
-9. **"Close <app>"** for every app name is still often a model request (3 s instead of 0.2 s).
+## Ideas, by expected gain
+1. **The first word is the floor now**: 1.1-1.4 s, over half of a one-look request. Nothing on this Mac shortens it; only a faster model or connection would.
+2. **Overlap in tasks of several looks**: ask with the first reading of the window after the actions and drop the answer if the text changes while it settles. Worth 0.3-0.6 s per look
+   that isn't the first or a page being read; those are few now. Costs quota when dropped.
+3. **Several things with one name** ("Show Detail" twice, a language twice) still cost a look. The model could name what it's next to.
+4. **Apple Maps** and other apps that say little about their lists: 10-24 s, several looks.
+5. **A picture and the text at once** for requests that may need either: no second round, twice the quota. Now the text goes first, and about one in ten asks for the picture.
+6. **Pages read aloud from the window** (`{"read":"screen"}`): 0.3-1.5 s of waiting for the page plus a second look. A first answer from the part already loaded could go out sooner.
 
 Weak tasks to use as tests: Chess (13-21 s), research over several web pages (9-16 s), Apple Maps (7-9 s), usage of two services in one request (14.5 s).

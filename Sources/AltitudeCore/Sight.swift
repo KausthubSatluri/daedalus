@@ -52,7 +52,23 @@ public struct Sight: Sendable {
         let words = Task.detached { () -> (String, String) in
             guard let pid else { return ("", "") }
             let l = AXTree.shared.look(pid: pid, all: false, max: 350, budget: 0.35, textLimit: 1500, patient: false)
-            return (l.window, Agent.ends(AXTree.lines(l).joined(separator: "\n"), 6000))
+            // Counting lines is what it gets wrong (16 for 18 files): the list says how many there are.
+            var count = "", lists: [(AXUIElement, [AXUIElement])] = [], tried = 0
+            for row in l.items.reversed() where row.role == "row" && tried < 40 {
+                tried += 1
+                var up: AXUIElement? = row.element
+                for _ in 0..<3 {
+                    guard let e = up, !lists.contains(where: { CFEqual($0.0, e) }) else { break }
+                    if let rows = UIElements.attr(e, "AXRows") as? [AXUIElement] { lists.append((e, rows)); break }
+                    up = UIElements.attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
+                }
+            }
+            if let rows = lists.map(\.1).max(by: { $0.count < $1.count }), rows.count > 4 {
+                // What's inside a folder opened in the list isn't in the folder itself.
+                let top = rows.count > 150 ? rows.count : rows.filter { ((UIElements.attr($0, "AXDisclosureLevel") as? NSNumber)?.intValue ?? 0) == 0 }.count
+                count = "(The longest list here has \(top) rows, counted by the Mac" + (top < rows.count ? ", and \(rows.count - top) more inside opened ones" : "") + ".)\n"
+            }
+            return (l.window, count + Agent.ends(AXTree.lines(l).joined(separator: "\n"), 6000))
         }
         var s = Sight(frame: blank(display: display, width: width), elements: [], pid: pid ?? 0)
         s.elements = (await Agent.within(0.6) { await list.value } ?? []).filter { area.contains($0.center) }

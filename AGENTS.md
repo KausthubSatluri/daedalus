@@ -26,7 +26,7 @@ Goal: as fast and reliable as doing it by hand. The user notices every extra sec
 ```sh
 scripts/bootstrap.sh                          # only if vendor/ is missing (it downloads: ask first)
 swift build                                   # debug build
-swift run altitude-tests                      # unit tests; all must pass (550 at the time of writing)
+swift run altitude-tests                      # unit tests; all must pass (677 at the time of writing)
 scripts/build-app.sh                          # release build, signs it, replaces ~/Applications/Daedalus.app
 ```
 After `build-app.sh`, restart the app so the user gets the change:
@@ -103,8 +103,8 @@ The app was renamed, but these keep the old name on purpose:
 2. Asleep, `WakeWord.swift` waits for "Daedalus". "Dismissed" puts it back to sleep.
 3. `QuickCommand.swift` and `SystemCommand.swift` recognise simple requests; `SystemControls.swift` carries them out instantly,
    without the model.
-4. Anything else goes to `Agent.swift`: screenshot + list of on-screen elements -> model -> JSON actions -> repeat. The system
-   prompt and every action live there.
+4. Anything else goes to `Agent.swift`: the front window as text (`Sight.swift`), or a screenshot + list of on-screen elements when it has to be seen -> model -> JSON actions -> repeat.
+   The system prompt and every action live there. A spoken request is asked for during the pause that ends it (`Agent.prepare`).
    `PlanAhead.swift` lets one reply hold a whole sequence (`menu`, `next`, `expect`): each is checked on screen without the
    model, and a mismatch stops the batch. Controls with consequences (send, delete, buy) are never pressed unseen.
    `scripts/compare-plan.sh` times it against the old prompt (`ALTITUDE_PLAN_AHEAD=0`).

@@ -218,10 +218,10 @@ public enum UIElements {
         while i < queue.count, out.count < max, Date() < deadline {
             let (el, depth, clip) = queue[i]; i += 1
             let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
-                         "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute] as CFArray
+                         "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXSelectedAttribute] as CFArray
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(el, names, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let v = values as? [AnyObject], v.count == 9 else { continue }
+                  let v = values as? [AnyObject], v.count == 10 else { continue }
             func str(_ x: AnyObject) -> String? { (x as? String).flatMap { $0.isEmpty ? nil : $0 } }
             let role = str(v[0]) ?? "", sub = str(v[1]) ?? ""
             var f = CGRect.null
@@ -253,8 +253,12 @@ public enum UIElements {
                 }
                 if label.isEmpty, kind == "link" || kind == "button" || kind == "row" { label = childText(el) }
                 label = label.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+                // What's on or chosen: read as text, the default resolution was given as the one in use.
+                var state = ""
+                if ["checkbox", "option", "switch"].contains(kind), let n = v[4] as? NSNumber { state = [" = \"off\"", " = \"on\"", " = \"mixed\""][Swift.min(2, Swift.max(0, n.intValue))] }
+                else if ["row", "tab", "button", "option"].contains(kind), (v[9] as? Bool) == true { state = " = \"selected\"" }
                 if !label.isEmpty || ["field", "search", "text area"].contains(kind) {
-                    out.append(UIElement(role: kind, label: String(label.prefix(50)), frame: f))
+                    out.append(UIElement(role: kind, label: String(label.prefix(50)) + state, frame: f))
                 }
                 if kind != "menu" && kind != "popup" && kind != "combo" { /* still look inside: links hold buttons */ }
             }
