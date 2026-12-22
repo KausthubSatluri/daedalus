@@ -214,16 +214,7 @@ public final class ControlServer: @unchecked Sendable {
         guard let (pid, _) = await find(r) else { return Self.notRunning(r) }
         let l = AXTree.shared.look(pid: pid, window: r.s("window"), all: !r.b("visible"), max: 6000, budget: r.n("budget") ?? 4, textLimit: 100_000, main: r.b("main"))
         if l.items.isEmpty, let c = l.cut { return .no("\(l.app): \(c)") }
-        var lines: [String] = [], last: AXTree.Item?
-        for i in l.items {
-            let words = i.value.isEmpty ? i.label : i.label.isEmpty || i.value.hasPrefix(i.label) ? i.value : "\(i.label): \(i.value)"
-            if words.isEmpty || lines.last == words { continue }
-            // A paragraph comes in pieces, split at every link: put them back on one line.
-            if let p = last, ["text", "link"].contains(p.role), ["text", "link"].contains(i.role), !p.frame.isNull, !i.frame.isNull, i.frame.minY < p.frame.maxY - 3, i.frame.maxY > p.frame.maxY - 8, !lines.isEmpty {
-                lines[lines.count - 1] += (words.first.map { ",.;:)!?'’]".contains($0) } == true || lines.last!.hasSuffix("(") || lines.last!.hasSuffix("[") ? "" : " ") + words
-            } else { lines.append(words) }
-            last = i
-        }
+        let lines = AXTree.lines(l)
         let text = lines.joined(separator: "\n"), limit = Int(r.n("limit") ?? 20000)
         return .ok(Self.heading(l) + "\n" + text.prefix(limit) + (text.count > limit ? "\n(cut at \(limit) of \(text.count) characters)" : "") + (l.cut.map { "\n(not complete: \($0))" } ?? ""))
     }

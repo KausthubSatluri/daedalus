@@ -930,9 +930,14 @@ do {
         word, _, rest = text.partition(" ")
         if word == "crash": os._exit(3)
         if word == "hang": return
+        if word == "broken": chunk(sid, "\u26a0 failed to construct executor"); out({"id": i, "result": {}}); return
+        if word == "stall":
+            global stalled; stalled += 1
+            if stalled == 1: time.sleep(6)
         if word == "fail": out({"id": i, "error": {"message": "quota"}}); return
         if word == "tool": out({"id": 900, "method": "session/request_permission", "params": {"sessionId": sid}})
         chunk(sid, "<" + rest); time.sleep(0.4); chunk(sid, ">"); out({"id": i, "result": {}})
+    stalled = 0
     log("start")
     for line in sys.stdin:
         o = json.loads(line); m, i, p = o.get("method"), o.get("id"), o.get("params", {})
@@ -951,7 +956,7 @@ do {
         do { return try await a.ask(bin: python, [ChatMessage(.system, "S"), ChatMessage(.user, text)]) }
         catch is CancellationError { return "stopped" } catch { return "error: \(error.localizedDescription)" }
     }
-    let agy = Antigravity(args: [script.path, log.path], timeout: 3, idleSeconds: 0.6)
+    let agy = Antigravity(args: [script.path, log.path], timeout: 3, idleSeconds: 0.6, maxReusedTurns: 3, hedgeAfter: 60)
 
     async let w1: Void = agy.warm(bin: python), w2: Void = agy.warm(bin: python)   // the wake word and your first words, together
     _ = await (w1, w2)
@@ -980,6 +985,8 @@ do {
     let crashed = await ask(agy, "crash x"), after = await ask(agy, "echo after")
     check(crashed.contains("closed unexpectedly") && after == "<after>" && count("start") == 3, "agy: a crash is reported and the next request works (\(crashed), \(after))")
 
+    let broken = await ask(agy, "broken x")
+    check(broken.hasPrefix("error") && broken.contains("failed to construct"), "agy: its own error isn't taken for an answer (\(broken))")
     let hung = await ask(agy, "hang y")
     check(hung.contains("didn't answer within"), "agy: a hang ends (\(hung))")
 
@@ -994,6 +1001,14 @@ do {
     try await Task.sleep(nanoseconds: 1_000_000_000)
     let resting = await agy.isWarm
     check(!resting, "agy: the process ends after its idle time")
+    let twice = Antigravity(args: [script.path, log.path], timeout: 8, idleSeconds: 0.6, hedgeAfter: 0.4), t9 = Date(), before = count("cancel")
+    let got = await ask(twice, "stall x"), took = Date().timeIntervalSince(t9)
+    try await Task.sleep(nanoseconds: 200_000_000)
+    check(got == "<x>" && took < 4 && count("cancel") == before + 1, "agy: a reply that doesn't begin is asked for again, the slow one cancelled (\(got), \(took))")
+    let quick9 = count("prompt"); _ = await ask(twice, "echo y")
+    try await Task.sleep(nanoseconds: 500_000_000)
+    check(count("prompt") == quick9 + 1, "agy: a quick reply is asked for once")
+    await twice.drain()
     let missing = Antigravity(args: [], timeout: 2)
     let none = await { do { return try await missing.ask(bin: "/nonexistent/agy", first) } catch { return "error" } }()
     check(none == "error", "agy: a missing program is an error, not a hang")
@@ -1259,6 +1274,14 @@ if CommandLine.arguments.contains("--no-screen") { print("skipping agent replays
         check(QuickCommand.parseAll("Okay, close this tab and go back to messages.") == [.key("cmd+w", done: "Closed the tab.", browserOnly: true), .openApp("messages")], "quick: two simple steps in one request")
         check(QuickCommand.parseAll("Go to YouTube.") == [.openApp("youtube")] && QuickCommand.parseAll("Scroll down.") == [.scroll(-10)] && QuickCommand.parseAll("go to wikipedia.org") == [.openURL("https://wikipedia.org")], "quick: sites and scrolling")
         check(QuickCommand.parseAll("Okay, click out of the reply thread and keep scrolling very slowly.") == nil && QuickCommand.parseAll("open zen and close all tabs except grad applications") == nil && QuickCommand.parseAll("Interesting.") == nil && QuickCommand.parseAll("Check my calendar.") == nil, "quick: mixed requests go to the model")
+        let bare = ["tab view", "Tab view.", "Open the tab view", "Close Tabview", "Open the tab bar", "Closed tab view", "show the tab sidebar", "hide my tabs sidebar", "open top view", "can you open up the tabbar please"]
+        for p in bare { check(QuickCommand.parse(p) == .zenTabs(named: false), "zen tabs: \(p)") }
+        for p in ["open the tab view in Zen", "Show the tab bar in Zen browser.", "open Zen's tab view", "close the Zen tab sidebar"] { check(QuickCommand.parse(p) == .zenTabs(named: true), "zen tabs, named: \(p)") }
+        for p in ["close this tab", "open a new tab", "close the Reddit tab", "go to the tab with my email", "tab overview", "open tab overview in Safari", "show all tabs", "close tabs",
+                  "open the tab view in Safari", "open the tab view and close the Reddit tab", "switch to the top tab", "open the sidebar"] {
+            if case .zenTabs = QuickCommand.parse(p) { check(false, "zen tabs must not match: \(p)") } else { check(true, "zen tabs must not match: \(p)") }
+        }
+        check(QuickCommand.parseAll("Open Zen and open the tab view.") == [.openApp("zen"), .zenTabs(named: false)] && QuickCommand.parseAll("open the tab view and close the Reddit tab")?.first == .zenTabs(named: false), "zen tabs: with other steps")
         check(QuickCommand.isStop("Wait, stop.") && QuickCommand.isStop("Stop.") && !QuickCommand.isStop("stop the video"), "quick: stop")
         check(QuickCommand.bestMatch("chrome", in: ["Google Chrome", "Safari"]) == "Google Chrome" && QuickCommand.bestMatch("text edit", in: ["TextEdit"]) == "TextEdit" && QuickCommand.bestMatch("google", in: ["Google Chrome", "Google Drive"]) == nil && QuickCommand.bestMatch("resume", in: ["Obsidian"]) == nil, "quick: spoken app names")
         check(Agent.isDestructive(["key": "cmd+w"]) && Agent.isDestructive(["key": "backspace"]) && Agent.isDestructive(["key": "cmd+backspace"]) && !Agent.isDestructive(["key": "cmd+t"]) && !Agent.isDestructive(["click": [1, 2]]), "closing and deleting keys are recognised")
@@ -1315,7 +1338,7 @@ do {
         ("Turn off Bluetooth", .toggle(.bluetooth, false)), ("turn off the Wi-Fi", .toggle(.wifi, false)), ("turn on do not disturb", .toggle(.focus, true)),
         ("switch to my AirPods", .output("airpods")), ("use the speakers", .output("speakers")), ("play the sound through my laptop speakers", .output("laptop speakers")), ("switch the audio to Hearing Aids", .output("hearing aids")),
         ("Pause the music.", .media(.pause)), ("pause", .media(.pause)), ("Pause the video", .media(.pause)), ("resume", .media(.play)), ("Next song.", .media(.next)), ("next one", .media(.next)), ("skip this", .media(.next)), ("skip this song", .media(.next)), ("go back a song", .media(.previous)),
-        ("what song is this?", .fact(.song)), ("Put this on the left half.", .place(.left, app: nil)), ("move Zen to the right side", .place(.right, app: "zen")), ("snap this window to the left", .place(.left, app: nil)),
+        ("what song is this?", .fact(.song)), ("Put this on the left half.", .place(.left, app: nil)), ("Left half of screen.", .place(.left, app: nil)), ("Right half.", .place(.right, app: nil)), ("move Zen to the right side", .place(.right, app: "zen")), ("snap this window to the left", .place(.left, app: nil)),
         ("make it full size", .place(.full, app: nil)), ("maximize this window", .place(.full, app: nil)), ("make this fill the screen", .place(.full, app: nil)), ("center it", .place(.center, app: nil)),
         ("move this to my monitor", .toScreen("monitor", app: nil)), ("move Spotify to the other screen", .toScreen("other", app: "spotify")), ("send this window to my laptop", .toScreen("laptop", app: nil)),
         ("Mission Control.", .missionControl(nil)), ("toggle mission control", .missionControl(nil)), ("Can you open mission control?", .missionControl(true)), ("Go to Mission Control", .missionControl(true)), ("show all my windows", .missionControl(true)), ("close mission control", .missionControl(false)), ("exit Mission Control", .missionControl(false)),
@@ -1329,6 +1352,46 @@ do {
         ("what's 18% of 64?", .answer("18% of 64 is 11.52.")), ("what's 12 times 7", .answer("That's 84.")), ("What is 1,200 divided by 8?", .answer("That's 150.")), ("2 plus 3 times 4", .answer("That's 14.")), ("what's a 20% tip on $45", .answer("20% of $45 is $9.")),
         ("what's 12 miles in kilometers", .answer("12 miles is 19.31 kilometers.")), ("how many ounces in a pound", .answer("1 pound is 16 ounces.")), ("72 degrees fahrenheit in celsius", .answer("72 degrees Fahrenheit is 22.22 degrees Celsius.")),
     ]
+    // Reading pages out of sight, whole documents, remembered ways.
+    check(WebReader.wants(["https://a.com | height, floors", "tallest tower in Tokyo"])?.map(\.url) == ["https://a.com", "https://www.google.com/search?q=tallest%20tower%20in%20Tokyo"], "read: addresses and plain searches")
+    check(WebReader.wants(["file:///etc/passwd"]) == nil && WebReader.wants("") == nil && WebReader.wants(["https://a.com | height"])?.first?.find == ["height"], "read: only web addresses")
+    check(WebReader.refusal("Website Not Allowed\n\u{201c}youtube.com\u{201d} is a restricted website.", address: "https://www.youtube.com/")?.contains("Screen Time") == true && WebReader.refusal("Our systems have detected unusual traffic from your computer network", address: "https://www.google.com/sorry/index")?.contains("human check") == true
+          && WebReader.refusal(String(repeating: "An article about website not allowed pages. ", count: 40), address: "https://a.com") == nil, "read: blocked pages and human checks are said, not worked around")
+    let longPage = String(repeating: "filler words here\n", count: 900) + "The height is 330 m\n" + String(repeating: "more filler\n", count: 900)
+    check(WebReader.excerpt(longPage, find: ["height"]).contains("330 m") && WebReader.excerpt(longPage, find: ["height"]).count < 6000, "read: a long page is cut to the words looked for")
+    check(WebReader.excerpt(longPage, find: ["tallest building height year"]).contains("330 m"), "read: a phrase that isn't there is looked for by its words")
+    check(Agent.firstRead(#"{"actions":[{"read":["https://a.com","https://b.com"]}],"no"#)?.count == 2 && Agent.firstRead(#"{"actions":[{"read":["https://a.com","https://b"#) == nil && Agent.firstRead(#"{"actions":[{"open":"Notes"},{"read":["https://a.com"]}]"#) == nil, "read: starts once its addresses are complete, and only as the first action")
+    check(OfficeFiles.csv([["a", "b,c"], ["say \"hi\"", 5]]) == "a,\"b,c\"\r\n\"say \"\"hi\"\"\",5\r\n", "sheet: quotes and commas")
+    check(OfficeFiles.pptx([["title": "A & B", "points": ["x"]], ["title": "C", "points": ["1", "2"]]]).keys.filter { $0.hasPrefix("ppt/slides/slide") }.count == 2, "slides: one file per slide")
+    let known = [Route(asked: "Open Antigravity and check my usage.", steps: ["a"], looks: 6, seconds: 32), Route(asked: "Find my battery cycles in settings", steps: ["b"], looks: 5, seconds: 17)]
+    for (say, hit) in [("Check my usage on anti-gravity", "a"), ("Can you check my Antigravity usage?", "a"), ("Check my OpenRouter usage", ""), ("What's the weather in Boston", "")] { check((Routes.match(say, in: known)?.steps.first ?? "") == hit, "route: \"\(say)\" -> \(hit.isEmpty ? "none" : hit)") }
+    check(Routes.distill([("Zen", "?click"), ("Antigravity", "{\"next\":\"Settings\"}"), ("Antigravity", "{\"next\":\"Usage\"}")]) == ["{\"open\":\"Antigravity\"}", "{\"next\":\"Settings\"}", "{\"next\":\"Usage\"}"], "route: only the way inside the last app")
+    check(Routes.same("Can you check my Antigravity usage?", in: known)?.steps == ["a"] && Routes.same("Check my Antigravity usage and credits", in: known) == nil, "route: taken without the model only for the same request")
+    check(Routes.same("weather in 5 days in Boston", in: [Route(asked: "weather in 3 days in Boston", steps: ["x"], looks: 2, seconds: 5)]) == nil, "route: other numbers are another request")
+    var said = Route(asked: "x", steps: ["{\"open\":\"Notes\"}"], looks: 1, seconds: 1); said.say = "Opened \"Notes\"."
+    let replay9 = Agent.review(Routes.reply(said), width: 100, height: 100)
+    check(replay9.problem == nil && replay9.object["say"] as? String == "Opened \"Notes\"." && replay9.object["done"] as? Bool == true, "route: becomes a reply like the model's")
+    check(Routes.lasting(["{\"read\":[\"https://a.com/top\"]}"]) && !Routes.lasting(["{\"read\":[\"https://a.com/2026-12-22\"]}"]) && !Routes.lasting(["{\"read\":[\"https://www.google.com/search?q=weather+December+22\"]}"]), "route: not kept with a date in it")
+    check(Agent.ends(String(repeating: "a", count: 50) + "END", 20).hasSuffix("END") && Agent.ends("short", 20) == "short", "read: a long window keeps its newest lines")
+    check(Agent.unfinished("Documents\nCalculating…\nTrash 42 GB") && !Agent.unfinished("Calculating the area of a circle takes one formula.\nDone"), "read: a window still working isn't read yet")
+    check(Agent.screenWait("screen | min, hr") == ["min", "hr"] && Agent.screenWait("screen") == [] && Agent.screenWait(["https://a.com"]) == nil, "read: words to wait for on screen")
+    check(Routes.distill([("Notes", "{\"open\":\"Notes\"}"), ("Notes", "?type"), ("Notes", "{\"next\":\"X\"}")]) == nil, "route: not when something was typed")
+    check(Routes.page("https://openrouter.ai/settings/credits") != nil && Routes.page("https://a.com/login?x=1") == nil && Routes.page("https://a.com/?code=abc") == nil, "route: keeps plain addresses only")
+    for (say, no) in [("Look up tomorrow's weather in Boston", true), ("Open Antigravity and check my usage", true), ("Click on the second link", false), ("What does this page say about prices", false), ("Close it", false), ("How long does it take to drive to Boston without tolls?", true), ("What do I have on my calendar this week?", true), ("Is there a new version of it out", false)] { check(Agent.needsNoScreen(say) == no, "first look: \"\(say)\" \(no ? "can skip" : "needs") the picture") }
+    check(C.parse("What's my battery's cycle count and maximum capacity?") == .fact(.batteryHealth) && C.parse("check my battery health") == .fact(.batteryHealth) && C.parse("What's my battery at?") == .fact(.battery), "instant: battery health")
+    // Misheard words never quit an app or send a draft.
+    for (say, quit, send) in [("Goes then.", false, false), ("Okenzen.", false, false), ("Goes calculator.", false, false), ("Costa.", false, false), ("Close Zen", true, false), ("Quit Preview", true, false),
+                              ("Okay, send it.", false, true), ("Yeah.", false, true), ("Text Sam I love you", false, true), ("Tell Alex I love him", false, true), ("I think it's a good idea", false, true),
+                              ("Goes then. [speech note: also heard as close Zen, send]", false, false)] {
+        check((Agent.unasked(["quit": "Zen"], label: nil, goal: [say]) == nil) == quit, "misheard: \"\(say)\" \(quit ? "may" : "must not") quit")
+        check((Agent.unasked(["press": 3], label: "Send message", goal: [say]) == nil) == send, "misheard: \"\(say)\" \(send ? "may" : "must not") send")
+    }
+    check(Agent.unasked(["press": 3], label: "Sender: Alex", goal: ["Okenzen"]) == nil, "misheard: only a send button counts")
+    check(Agent.unasked(["quit": "Zen"], label: nil, goal: ["Install the update I downloaded, then bring everything back to how it was before"]) == nil, "misheard: long requests are left to the model")
+    let eiffel = URL(string: "https://en.wikipedia.org/wiki/Eiffel_Tower")!
+    check(Agent.stayed(from: "http://127.0.0.1/songs", now: "http://127.0.0.1/songs", wanted: eiffel), "open: the old page still showing is noticed")
+    check(!Agent.stayed(from: "http://127.0.0.1/songs", now: "", wanted: eiffel) && !Agent.stayed(from: nil, now: "x", wanted: eiffel), "open: a new tab or an unknown address isn't a failure")
+    check(!Agent.stayed(from: "https://en.wikipedia.org/wiki/Eiffel_Tower", now: "https://en.wikipedia.org/wiki/Eiffel_Tower", wanted: eiffel), "open: the same page again isn't a failure")
     for (t, c) in want { let got = C.parse(t); check(got == c, "instant: \"\(t)\" (\(got.map { "\($0)" } ?? "nil"))") }
     for t in ["play a song by Drake", "Open Spotify and play a song by Drake", "what's the volume of a sphere with radius 3", "turn on the lights", "what's on my calendar today", "share my screen", "open the screen recording",
               "move this email to the trash", "put this in a new note", "what's the time in Tokyo", "next", "skip", "send the screenshot to Mom", "set a timer on my phone", "remind me tomorrow to call mom", "make this paragraph shorter",
@@ -1460,6 +1523,59 @@ do {
     check(h == ["app: Mail opened", "app: Notes quit", "app: Mail is in front", "window: renamed: Finder — C", "window: shown: Mail — Inbox", "window: gone: Notes — B",
                 "clipboard: changed", "notification: Hi", "file: changed: /x", "file: new: /z", "file: gone: /y"], "control: what a watch reports: \(h)")
     check(ControlServer.happened(from: b, to: b).isEmpty, "control: nothing happened")
+}
+
+do {   // Scrolling: exact distances, never past the pane, and finding words without the model
+    let g = Scroll.gesture(-250)
+    check(g.map(\.delta) == [-100, -100, -50, 0] && g.map(\.phase) == [1, 2, 2, 4] && Scroll.gesture(0).isEmpty, "scroll: a trackpad gesture of exactly that far, negative is down")
+    check(Scroll.clamp(-1000, pane: 500) == -400 && Scroll.clamp(1000, pane: 500) == 400 && Scroll.clamp(-150, pane: 500) == -150, "scroll: never more than most of the pane")
+    check(Scroll.spoken(-5, pane: 800) == -200 && Scroll.spoken(-10, pane: 800) == -520 && Scroll.spoken(20, pane: 800) == 640, "scroll: spoken amounts follow the pane")
+    var picture = [UInt8](repeating: 0, count: 480 * 300)
+    let screen = CGRect(x: 0, y: 0, width: 960, height: 600), side = CGRect(x: 0, y: 40, width: 200, height: 400)
+    let was = Scroll.crop(picture, width: 480, to: side, display: screen, skipped: 0)
+    for y in 0..<300 { for x in 200..<480 { picture[y * 480 + x] = 255 } }
+    check(!was.isEmpty && !Scroll.moved(was, Scroll.crop(picture, width: 480, to: side, display: screen, skipped: 0)), "scroll: changes outside the pane aren't movement")
+    for x in 0..<80 { picture[100 * 480 + x] = 255 }
+    check(Scroll.moved(was, Scroll.crop(picture, width: 480, to: side, display: screen, skipped: 0)) && Scroll.moved([], []), "scroll: changes inside are, and no picture counts as moved")
+    let pane = CGRect(x: 0, y: 100, width: 1000, height: 600)
+    func text(_ role: String, _ label: String, x: CGFloat = 400, y: CGFloat) -> Scroll.Text { Scroll.Text(role: role, label: label, frame: CGRect(x: x, y: y, width: 100, height: 20)) }
+    let page = [text("link", "Speed", x: 0, y: 200), text("link", "Speed", y: 150), text("text", "Speed and latency of every model we have measured so far this year", y: 300), text("text", "Speed", y: 2000)]
+    check(Scroll.find("speed", in: page, pane: pane, near: 500)?.frame.minY == 2000, "scroll: the heading further down beats links and prose")
+    check(Scroll.find("al", in: [text("text", "Calendar", y: 200)], pane: pane, near: 500) == nil, "scroll: short words only as whole words")
+    final class List: @unchecked Sendable {   // rows 50 high; `lazy` lists only what shows, as Find My does
+        var offset: CGFloat = 0, moves: [Int] = []
+        let names: [String], lazy: Bool
+        init(_ n: Int, lazy: Bool, offset: CGFloat = 0) { names = (0..<n).map { "Person \($0)." }; self.lazy = lazy; self.offset = offset }
+        func look() -> [Scroll.Text] {
+            names.enumerated().map { Scroll.Text(role: "text", label: $1, frame: CGRect(x: 100, y: 100 + CGFloat($0) * 50 - offset, width: 200, height: 30)) }
+                .filter { !lazy || ($0.frame.maxY > 100 && $0.frame.minY < 700) }
+        }
+        func scroll(_ p: Int) -> Bool {
+            moves.append(p); let was = offset
+            offset = min(max(0, offset - CGFloat(p)), CGFloat(names.count) * 50 - 600)
+            return offset != was
+        }
+    }
+    func seek(_ words: String, _ l: List) -> Scroll.Sought {
+        let done = DispatchSemaphore(value: 0); nonisolated(unsafe) var r = Scroll.Sought.gaveUp
+        Task.detached { r = await Scroll.seek(words, pane: pane, near: 200, look: { l.look() }, scroll: { l.scroll($0) }); done.signal() }
+        done.wait(); return r
+    }
+    func found(_ r: Scroll.Sought, _ scrolled: Bool) -> Bool { if case .found(let f, let s) = r { return s == scrolled && Scroll.shows(f, in: pane) }; return false }
+    let top = List(60, lazy: true)
+    check(found(seek("Person 3.", top), false) && top.moves.isEmpty, "scroll: what's on screen isn't scrolled for")
+    let web = List(60, lazy: false)
+    check(found(seek("Person 40.", web), true) && web.moves.allSatisfy { $0 < 0 && $0 >= -480 }, "scroll: straight down to a known position")
+    let low = List(60, lazy: true)
+    check(found(seek("Person 40.", low), true) && low.moves.allSatisfy { $0 < 0 }, "scroll: a pane at a time through a list that only lists what shows")
+    let above = List(60, lazy: true, offset: 2400)
+    check(found(seek("Person 2.", above), true) && above.moves.contains { $0 > 0 }, "scroll: after the bottom it looks upwards")
+    check(seek("Nobody", List(30, lazy: true)) == .missing, "scroll: both ends without it is missing")
+    check(seek("Person", List(0, lazy: true)) == .unreadable, "scroll: no readable text says so")
+    check(Agent.problem(["scroll": [10, 10, "Speed"] as [Any]], width: 100, height: 100) == nil && Agent.problem(["scroll": [10, 10, -8]], width: 100, height: 100) == nil
+          && Agent.problem(["scroll": [10, 10]], width: 100, height: 100) != nil && Agent.scrollWords([10, 10, "-8"] as [Any]) == nil, "scroll: words or a number")
+    check(["Scroll down a little bit.", "Scroll down just a little bit.", "Can you scroll a tiny bit down?"].allSatisfy { QuickCommand.parse($0) == .scroll(-5) }
+          && QuickCommand.parse("scroll up a little") == .scroll(5) && QuickCommand.parse("scroll down a little in the sidebar") == nil, "scroll: a little, however it's said")
 }
 
 print("\(passed) passed, \(failures) failed")

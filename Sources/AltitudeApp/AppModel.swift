@@ -88,6 +88,7 @@ final class AppModel: ObservableObject {
     private func updateControl() {
         let c = ControlServer.shared
         guard settings.agentControl else { c.stop(); return }
+        CLIModel.warm(settings.active)   // a task from outside comes without a wake word, so nothing has started the model's process yet (1.2 s)
         guard !c.isOn else { return }
         c.log = { line in Task { @MainActor in AppModel.shared.log(line) } }
         c.settings = { await MainActor.run { AppModel.shared.settings } }
@@ -169,6 +170,7 @@ final class AppModel: ObservableObject {
         let a = Agent(settings: settings, speaker: speaker)
         a.onEvent = { [weak self] e in Task { @MainActor in self?.handle(e) } }
         a.input.onCursor = { [weak self] p, g in Task { @MainActor in self?.moveCursor(p, g) } }
+        a.input.freeKeyboard = { await OverlayController.shared.freeKeyboard() }
         agent = a
         applySettings()
     }
@@ -545,9 +547,15 @@ final class AppModel: ObservableObject {
     func finishTurn() { log("voice: send pressed"); listener?.finish() }
     func discardTurn() { log("voice: turn discarded"); listener?.discard(); withAnimation(Motion.quick) { heard = "" } }
 
+    private var lastDraft = ""
     /// Live transcript under the pill: drafts while you talk (shown only, never acted on), then the final words.
     func hear(_ text: String, final: Bool) {
         log(final ? "heard(\(text))" : "hearing(\(text))")
+        // Sounds like a whole sentence, and nothing more for a moment: probably all of it.
+        if !final, text != lastDraft, text.last.map({ ".?!".contains($0) }) == true, !working {
+            Task { [weak self] in try? await Task.sleep(for: .milliseconds(120)); if let self, self.lastDraft == text, !self.working { self.agent?.prepare(text) } }
+        }
+        lastDraft = final ? "" : text
         if !final { CLIModel.warm(settings.active) }   // it exits after a quiet minute: start it again while you're still talking
         withAnimation(Motion.quick) { heard = text }
         heardHide?.cancel()

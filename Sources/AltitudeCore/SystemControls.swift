@@ -311,6 +311,16 @@ public final class SystemControls: @unchecked Sendable {
                 return "Battery is at \(pct)%\(more)."
             }
             return "I can't see a battery."
+        case .batteryHealth:
+            let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery")); defer { IOObjectRelease(svc) }
+            func n(_ k: String) -> Int? { (IORegistryEntryCreateCFProperty(svc, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue }
+            guard svc != 0, let cycles = n("CycleCount") else { return nil }
+            // The percentage System Settings shows; the raw numbers differ from it by a point or two.
+            let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler"); p.arguments = ["SPPowerDataType"]; p.standardOutput = o
+            guard (try? p.run()) != nil else { return nil }
+            let text = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let pct = text.range(of: #"Maximum Capacity: \d+%"#, options: .regularExpression).map { text[$0].dropFirst(18) }
+            return "Your battery has \(cycles) charge cycles" + (pct.map { " and \($0) of its original capacity." } ?? ".")
         case .wifi: return CWWiFiClient.shared().interface()?.ssid().map { "You're on \($0)." }   // hidden without Location access: the model looks
         case .storage:
             guard let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),

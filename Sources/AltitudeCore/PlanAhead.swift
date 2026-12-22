@@ -16,6 +16,9 @@ public enum PlanAhead {
         2. Plan ahead: every look at the screen costs the user 2-3 seconds, so when you know the app, send the whole sequence in one reply. Link the parts with "menu", "next" and "expect": each is checked on the real screen, and if one doesn't match, the rest is not run and you get a new screenshot. Example: {"key":"cmd+n"},{"expect":"Untitled"},{"type":"Hello"}. After the screen changes never use "press" numbers or x,y from this screenshot. Stop and look only when you must read something, choose between results, don't know the names, or are about to close, delete, send or pay. With done=true, end on an "expect" if the result could fail.
         """
 
+    /// A listed label without its value: fields are listed as: name = "value".
+    static func name(_ label: String) -> String { (label.range(of: " = \"").map { String(label[..<$0.lowerBound]) } ?? label).trimmingCharacters(in: .whitespaces) }
+
     static func norm(_ s: String) -> String {
         var t = s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
         if let r = t.range(of: " = \"") { t = String(t[..<r.lowerBound]) }   // fields are listed as: name = "value"
@@ -82,12 +85,23 @@ public enum PlanAhead {
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let bar = UIElements.attr(app, kAXMenuBarAttribute) else { return "this app has no menu bar that can be read: click it instead" }
         var level = bar as! AXUIElement, shown = "the menu bar"
+        var opened: AXUIElement?, parent: AXUIElement?
+        defer { if let o = opened { AXUIElementPerformAction(o, kAXCancelAction as CFString) } }   // no menu stays open after a miss
         for (i, name) in path.enumerated() {
             AXUIElementSetMessagingTimeout(level, 0.5)
             var items: [(AXUIElement, String)] = []
-            for c in (UIElements.attr(level, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
-                AXUIElementSetMessagingTimeout(c, 0.5)
-                if let t = UIElements.attr(c, kAXTitleAttribute) as? String, !t.isEmpty { items.append((c, t)) }
+            func fill() {
+                items = []
+                for c in (UIElements.attr(level, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                    AXUIElementSetMessagingTimeout(c, 0.5)
+                    if let t = UIElements.attr(c, kAXTitleAttribute) as? String, !t.isEmpty { items.append((c, t)) }
+                }
+            }
+            fill()
+            // Some apps (Chess) fill a menu only when it's opened.
+            if items.isEmpty, let p = parent {
+                AXUIElementPerformAction(p, kAXPressAction as CFString); opened = level
+                for _ in 0..<10 where items.isEmpty { Thread.sleep(forTimeInterval: 0.05); fill() }
             }
             let hits = items.filter { norm($0.1) == norm(name) }
             guard hits.count == 1 else {
@@ -97,11 +111,12 @@ public enum PlanAhead {
             if i == path.count - 1 {
                 if (UIElements.attr(item, kAXEnabledAttribute) as? Bool) == false { return "\"\(name)\" is greyed out right now" }
                 let r = AXUIElementPerformAction(item, kAXPressAction as CFString)
+                opened = nil
                 // Some items (a dialog, a full-screen change) keep the app busy past the reply: the press still went through.
                 return r == .success || r == .cannotComplete ? nil : "\"\(name)\" couldn't be pressed (\(r.rawValue))"
             }
             guard let sub = ((UIElements.attr(item, kAXChildrenAttribute) as? [AXUIElement]) ?? []).first else { return "\"\(name)\" has no submenu" }
-            level = sub; shown = "\"\(name)\""
+            parent = item; level = sub; shown = "\"\(name)\""
         }
         return "menu needs names"
     }
@@ -150,12 +165,29 @@ extension Agent {
         return several > 0 ? "\(several) things are called \"\(label)\": press the right one" : "\"\(label)\" didn't appear within \(Int(timeout)) s"
     }
 
+    /// Whether a later step's button is on screen while this one's isn't, for half a second.
+    func alreadyPast(_ label: String, later: [String], frame: Frame) async -> Bool {
+        guard !later.isEmpty else { return false }
+        for _ in 0..<4 {
+            let labels = await look(frame).elements.map { PlanAhead.norm($0.label) }
+            let has = { (l: String) in let w = PlanAhead.norm(l); return labels.contains { $0 == w || (w.count >= 4 && $0.hasPrefix(w)) } }
+            if has(label) { return false }
+            if later.contains(where: has) { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
+    }
+
     /// {"expect":"words"}: waits until they're on screen. Returns why not, or nil.
     func expect(_ words: String, frame: Frame, timeout: Double = 4) async throws -> String? {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             let now = await look(frame)
             try Task.checkCancellation()
+            // "Chess" after opening Chess: its window is called after the players, so the app itself counts.
+            if let app = InputDriver.appInFront(), PlanAhead.norm(app.localizedName ?? "") == PlanAhead.norm(words), UIElements.attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) != nil {
+                emitAction("expect \"\(words.prefix(30))\" (it's in front)"); return nil
+            }
             let seen = PlanAhead.seen(words, titles: now.titles, elements: now.elements, known: knownElements)
             // There all along: give the last action a moment to show its own result before taking that as the answer.
             if seen == .new || (seen == .old && Date().timeIntervalSince(start) > 1) {

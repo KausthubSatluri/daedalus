@@ -108,6 +108,21 @@ public final class AXTree: @unchecked Sendable {
         return r
     }
 
+    /// The words of a window, a line each.
+    static func lines(_ l: Look) -> [String] {
+        var lines: [String] = [], last: AXTree.Item?
+        for i in l.items {
+            let words = i.value.isEmpty ? i.label : i.label.isEmpty || i.value.hasPrefix(i.label) ? i.value : "\(i.label): \(i.value)"
+            if words.isEmpty || lines.last == words { continue }
+            // A paragraph comes in pieces, split at every link: put them back on one line.
+            if let p = last, ["text", "link"].contains(p.role), ["text", "link"].contains(i.role), !p.frame.isNull, !i.frame.isNull, i.frame.minY < p.frame.maxY - 3, i.frame.maxY > p.frame.maxY - 8, !lines.isEmpty {
+                lines[lines.count - 1] += (words.first.map { ",.;:)!?'’]".contains($0) } == true || lines.last!.hasSuffix("(") || lines.last!.hasSuffix("[") ? "" : " ") + words
+            } else { lines.append(words) }
+            last = i
+        }
+        return lines
+    }
+
     /// Everything under `root` a person could read or use, in reading order.
     func walk(_ root: AXUIElement, clip: CGRect?, max: Int, deadline: Date, textLimit: Int, includeRoot: Bool = false, only: String? = nil) -> ([Item], String?) {
         var main: [AXUIElement] = []

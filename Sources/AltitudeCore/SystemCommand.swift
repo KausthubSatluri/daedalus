@@ -9,7 +9,7 @@ public enum SystemCommand: Equatable, Sendable {
     public enum Switch: String, Sendable { case dark, nightShift, trueTone, bluetooth, wifi, focus }
     public enum Media: Int, Sendable { case play = 0, pause = 1, next = 4, previous = 5 }
     public enum Place: String, Sendable { case left, right, top, bottom, full, center }
-    public enum Fact: String, Sendable { case battery, time, date, wifi, storage, song, output }
+    public enum Fact: String, Sendable { case battery, batteryHealth, time, date, wifi, storage, song, output }
 
     case level(Level, Change)
     case mute(Bool)
@@ -90,6 +90,7 @@ public enum SystemCommand: Equatable, Sendable {
     }
 
     static let facts: [(String, Fact)] = [
+        (#"(?:(?:what's|what is|what are|how's|how is|check|show me|tell me) )?(?:my |the )?(?:mac's |laptop's |macbook's )?battery(?:'s)? (?:health|condition|cycles?|cycle count|maximum capacity|max capacity)(?: and (?:health|condition|cycle count|cycles|maximum capacity|max capacity))?|how many (?:battery )?cycles (?:does|has|is) my battery (?:have|had|at|on)|how healthy is my battery"#, .batteryHealth),
         (#"battery|(?:what's|what is|how's|how is|check) (?:my |the )?battery(?: life| level| percentage| at)*|how much battery(?: life)?(?: do i have| is)?(?: left)?|what battery (?:am i at|percentage am i at)"#, .battery),
         (#"(?:what time is it|what's the time|what is the time|tell me the time|time)(?: right)?"#, .time),
         (#"what's the date(?: today)?|what is the date(?: today)?|what's today's date|what is today's date|what day is it(?: today)?|what day is today|what's today"#, .date),
@@ -239,6 +240,7 @@ public enum SystemCommand: Equatable, Sendable {
             if s.isEmpty { return .some(nil) }
             return ["volume", "sound", "screen", "text", "cursor", "mouse", "image", "picture"].contains(s) ? .none : .some(s)
         }
+        if let m = match(#"(?:the )?(left|right|top|bottom) half(?: of (?:the |my )?screen)?"#, t), let side = Place(rawValue: m[1]) { return .place(side, app: nil) }
         if let m = match("(?:put|move|snap|place|send|tile|dock) \(who)(?: over)? (?:to|on|onto|in|at)? ?(?:the )?(left|right|top|bottom)(?: half| side| hand side| half of the screen| side of the screen| of the screen| of my screen)?", t)
             ?? match("(?:make) \(who) (?:take up|fill|on)? ?(?:the )?(left|right|top|bottom) half(?: of (?:the|my) screen)?", t),
            let a = app(m[1]), let p = Place(rawValue: m[2]) { return .place(p, app: a) }

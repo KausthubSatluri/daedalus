@@ -10,6 +10,9 @@ public final class InputDriver: @unchecked Sendable {
     public var speed: ActionSpeed = .balanced
     public var dryRun = false
     public var onCursor: (@Sendable (CGPoint, Gesture) -> Void)?
+    /// Gives the keyboard back to the app in front when Daedalus's own field holds it. Its overlay can hold it while another app is in
+    /// front: an address meant for the browser was typed into Daedalus, and the return sent it as a new request, cutting the step off.
+    public var freeKeyboard: (@MainActor @Sendable () async -> Void)?
     /// Keystrokes go to this app when set (see `keyboardTarget`), else to whatever has keyboard focus.
     public var keyTarget: pid_t?
     private func postKey(_ e: CGEvent) {
@@ -175,6 +178,7 @@ public final class InputDriver: @unchecked Sendable {
 
     /// Holds one or more keys (or combos) down simultaneously, for games: ["right", "up"] for 0.8 s.
     public func hold(_ combos: [String], seconds: Double) async {
+        if !dryRun { await freeKeyboard?() }
         if let p = agentPoint { onCursor?(p, .key) }
         let keys: [(CGKeyCode, CGEventFlags)] = combos.compactMap { combo in
             guard let (code, rawFlags) = Self.parseCombo(combo) else { return nil }
@@ -330,24 +334,13 @@ public final class InputDriver: @unchecked Sendable {
         return moved && abs(now.x - origin.x) < 60 && abs(now.y - origin.y) < 60
     }
 
-    public func scroll(at p: CGPoint, dy: Int) async {
+    /// Exactly this far (`points` < 0 is down), as one trackpad gesture: see `Scroll.gesture`.
+    public func scroll(at p: CGPoint, points: Int) async {
         await move(to: p)
         onCursor?(p, .scroll)
-        // One "line" event moves a browser only a few pixels, so dy=-5 barely scrolled and the model kept
-        // retrying. dy counts 50-point steps (-20 is about a full screen), sent as small pixel events.
         guard !dryRun else { return }
-        // Direction: synthetic wheel events follow the "natural scrolling" setting, so with it on (the default) a
-        // positive value scrolls down. The sign was backwards: "scroll down" scrolled up, and at the top of a
-        // page nothing moved at all.
-        let natural = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["com.apple.swipescrolldirection"] as? Bool ?? true
-        var left = (natural ? -dy : dy) * 50
-        while left != 0 {
-            let part = left > 0 ? min(left, 100) : max(left, -100)
-            left -= part
-            guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(part), wheel2: 0, wheel3: 0) else { return }
-            e.location = p
-            e.flags = []   // else a scroll right after a cmd shortcut zooms
-            e.post(tap: .cghidEventTap)
+        for step in Scroll.gesture(points) {
+            nudge(at: p, step.delta, phase: step.phase)
             try? await Task.sleep(nanoseconds: 12_000_000)
         }
     }
@@ -356,21 +349,23 @@ public final class InputDriver: @unchecked Sendable {
     /// `phase` as on a trackpad (1 began, 2 moving, 4 ended): scroll-smoothing apps like Mos leave those alone, but turn each
     /// small wheel step into 55 points or more.
     public func nudge(at p: CGPoint, _ points: Int, phase: Int64 = 2) {
-        let natural = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["com.apple.swipescrolldirection"] as? Bool ?? true
-        guard !dryRun, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(natural ? -points : points), wheel2: 0, wheel3: 0) else { return }
-        e.location = p; e.flags = []
+        guard !dryRun, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(points), wheel2: 0, wheel3: 0) else { return }
+        e.location = p
+        e.flags = []   // else a scroll right after a cmd shortcut zooms
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
         e.post(tap: .cghidEventTap)
     }
     public static var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
-    public func type(_ text: String) async {
+    /// `atOnce`: in a few large pieces, for addresses.
+    public func type(_ text: String, atOnce: Bool = false) async {
+        if !dryRun { await freeKeyboard?() }
         if let p = agentPoint { onCursor?(p, .type) }
         guard !dryRun else { return }
         // Chunked unicode typing: one event pair per chunk unless a per-key delay is wanted.
         // Line breaks use shift+return so multi-line drafts never accidentally send a chat message or submit a form.
-        let chunk = speed.keyDelay == 0 ? 16 : 1
+        let chunk = speed.keyDelay == 0 || atOnce ? 16 : 1
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         for (idx, line) in lines.enumerated() {
             if idx > 0 {
@@ -386,7 +381,7 @@ public final class InputDriver: @unchecked Sendable {
                     e.flags = []   // a fresh event can inherit modifiers from the last combo (cmd+end), turning letters into shortcuts
                     postKey(e)
                 }
-                if speed.keyDelay > 0 { try? await Task.sleep(nanoseconds: UInt64(speed.keyDelay * 1e9)) }
+                if speed.keyDelay > 0 { try? await Task.sleep(nanoseconds: UInt64((atOnce ? 0.004 : speed.keyDelay) * 1e9)) }
             }
         }
     }
@@ -395,6 +390,7 @@ public final class InputDriver: @unchecked Sendable {
     public func key(_ combo: String) async {
         if let p = agentPoint { onCursor?(p, .key) }
         guard let (code, flags) = Self.parseCombo(combo), !dryRun else { return }
+        await freeKeyboard?()
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
             var f = flags

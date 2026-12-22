@@ -10,6 +10,7 @@ public enum QuickCommand: Equatable, Sendable {
     case key(String, done: String, browserOnly: Bool)
     case system(SystemCommand)           // volume, music, windows, timers, quick answers...
     case scroll(Int)                     // dy as the model uses it: negative scrolls down
+    case zenTabs(named: Bool)            // Zen's hidden tab bar (cmd+s); `named` when the request says "Zen"
 
     /// Small talk that often comes before a request ("I see. Go back to Messages."): skipped.
     static let fillers: Set<String> = ["i see", "okay", "ok", "interesting", "alright", "all right", "cool", "nice", "great", "got it", "thanks",
@@ -36,6 +37,10 @@ public enum QuickCommand: Equatable, Sendable {
         (["minimize", "minimize this", "minimize this window", "minimize the window", "minimise", "minimise this window", "minimise the window"], "cmd+m", "Minimized.", false),
         (["hide this app", "hide this", "hide it"], "cmd+h", "Hidden.", false),
     ]
+
+    /// "Tab view", "open the tab bar", "close the tab sidebar in Zen" ("top view" is how "tab view" gets misheard).
+    static let tabBarPattern = #"^(?:(?:open(?:ed)?(?: up)?|show(?: me)?|bring up|pull up|toggle|close(?:d)?|hide) )?"#
+        + #"(?:(?:the|my) )?(?:zen(?:'s)? )?(?:tab ?view|tab ?bar|tabs bar|tabs? ?side ?bar|top view)(?: (?:in|on) zen(?: browser)?)?$"#
 
     /// The request in its simplest form: lower case, no punctuation, fillers ("please", "can you") removed.
     static func normalize(_ text: String) -> String {
@@ -86,11 +91,16 @@ public enum QuickCommand: Equatable, Sendable {
         guard !t.isEmpty, t.count <= 60 else { return nil }
         if let s = SystemCommand.parse(text) { return .system(s) }
         for k in keys where k.phrases.contains(t) { return .key(k.combo, done: k.done, browserOnly: k.browser) }
+        if t.range(of: tabBarPattern, options: .regularExpression) != nil { return .zenTabs(named: t.split(separator: " ").contains { $0 == "zen" || $0 == "zen's" }) }
         let scrolls: [String: Int] = ["scroll": -10, "scroll down": -10, "scroll down more": -10, "keep scrolling": -10, "keep scrolling down": -10,
-            "scroll more": -10, "scroll down a bit": -5, "scroll down a little": -5, "scroll a bit": -5, "scroll a little": -5, "page down": -20,
-            "scroll up": 10, "scroll up a bit": 5, "scroll up a little": 5, "scroll back up": 10, "keep scrolling up": 10, "page up": 20,
+            "scroll more": -10, "page down": -20,
+            "scroll up": 10, "scroll back up": 10, "keep scrolling up": 10, "page up": 20,
             "scroll down a lot": -20, "scroll up a lot": 20]
         if let dy = scrolls[t] { return .scroll(dy) }
+        // "Scroll down just a little bit", "scroll a tiny bit up".
+        if t.range(of: #"^scroll(?: back)?(?: down| up)?(?: just)? a (?:(?:little|tiny)(?: bit)?|bit)(?: more)?(?: down| up)?(?: more)?$"#, options: .regularExpression) != nil {
+            return .scroll(t.contains(" up") ? 5 : -5)
+        }
         // "Close Find My on my laptop screen": an app is the same app on any screen.
         if let r = t.range(of: #"^(?:close|quit|force quit|exit) .+(?= (?:on|from) (?:my |the )?(?:laptop|monitor|other screen|mac|computer)(?: screen)?$)"#, options: .regularExpression) { return parse(String(t[r])) }
         // More than one thing to do ("open Notes and make a list") is a real task.

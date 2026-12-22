@@ -1,3 +1,4 @@
+import os
 import Foundation
 
 /// One running `agy acp` process that several requests share: each reply goes back to the request it belongs to,
@@ -123,10 +124,25 @@ final class ACPConnection: @unchecked Sendable {
 
 /// Keeps one Antigravity process warm and runs any number of requests on it at once. Each request has its own session;
 /// consecutive steps of one task reuse theirs for a few turns (hitting the prompt cache while capping old screenshots).
-/// The process exits after 60 s without a request.
+/// The process exits after 10 minutes without a request (60 s made most requests start it again: 1.2 s).
 public actor Antigravity {
     public static let shared = Antigravity()
-    private static let maxReusedTurns = 3, maxIdleSessions = 8
+    private static let maxIdleSessions = 8
+    // Over 100 replies: a step in the session of the one before began after 2.2 s on average (one in ten over 3.8), in a new one after 1.7 (2.4).
+    private let maxReusedTurns: Int
+    private let hedgeAfter: Double
+
+    /// Which of two copies of a request is used.
+    private final class Race: @unchecked Sendable {
+        let ids = OSAllocatedUnfairLock<[Int: (Int, String)]>(initialState: [:])
+        private let lock = NSLock()
+        private var open: Set<Int> = [0], over = false
+        func enter() -> Bool { lock.withLock { if over || open.isEmpty { return false }; open.insert(1); return true } }
+        func decided() { lock.withLock { over = true } }
+        func othersOpen(_ n: Int) -> Bool { lock.withLock { !open.subtracting([n]).isEmpty } }
+        /// True when no copy is left.
+        func closed(_ n: Int) -> Bool { lock.withLock { open.remove(n); if open.isEmpty { over = true }; return open.isEmpty } }
+    }
 
     private let args: [String]
     private let timeout: Double, idleSeconds: Double
@@ -137,9 +153,11 @@ public actor Antigravity {
     private var idle: Task<Void, Never>?
     /// Sessions no request is using now, oldest first.
     private var sessions: [(id: String, state: CLIModel.ACPSessionState)] = []
+    private var pictured: Set<String> = []   // sessions that were sent a screenshot
 
     /// The arguments are for tests, which stand in a small script for `agy`.
-    public init(args: [String] = CLIModel.acpArgs(), timeout: Double = CLIModel.timeout, idleSeconds: Double = 60) {
+    public init(args: [String] = CLIModel.acpArgs(), timeout: Double = CLIModel.timeout, idleSeconds: Double = 600, maxReusedTurns: Int = 0, hedgeAfter: Double = 2.6) {
+        self.maxReusedTurns = maxReusedTurns; self.hedgeAfter = hedgeAfter
         self.args = args; self.timeout = timeout; self.idleSeconds = idleSeconds
     }
 
@@ -206,10 +224,11 @@ public actor Antigravity {
         try Task.checkCancellation()
 
         // Taken out of the list while in use, so no other request can land in the same session.
-        var plan = CLIModel.acpPlan(messages, activeSession: nil, model: config.model, maxReusedTurns: Self.maxReusedTurns)
+        var plan = CLIModel.acpPlan(messages, activeSession: nil, model: config.model, maxReusedTurns: maxReusedTurns)
         var sid: String?, turns = 0
-        for (i, s) in sessions.enumerated().reversed() {
-            let p = CLIModel.acpPlan(messages, activeSession: s.state, model: config.model, maxReusedTurns: Self.maxReusedTurns)
+        // A step without a screenshot starts afresh: the old one in its session made the reply take 2-4.7 s instead of 1.7.
+        for (i, s) in sessions.enumerated().reversed() where messages.last?.jpeg != nil || !pictured.contains(s.id) {
+            let p = CLIModel.acpPlan(messages, activeSession: s.state, model: config.model, maxReusedTurns: maxReusedTurns)
             if p.reuseSession { plan = p; sid = s.id; turns = s.state.turns; sessions.remove(at: i); break }
         }
         do {
@@ -219,28 +238,66 @@ public actor Antigravity {
                                                  model: config.model)
             }
             var blocks: [[String: Any]] = []
+            if plan.jpeg != nil { if pictured.count > 200 { pictured = [] }; pictured.insert(session) }
             if let jpeg = plan.jpeg { blocks.append(["type": "image", "data": jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
             blocks.append(["type": "text", "text": plan.prompt])
-            let (pID, incoming) = c.request("session/prompt", ["sessionId": session, "prompt": blocks], session: session, timeout: timeout)
+            // ALTITUDE_DUMP=<folder>: each request as sent, for trying other wordings without the app.
+            if let d = ProcessInfo.processInfo.environment["ALTITUDE_DUMP"] {
+                let o: [String: Any] = ["system": sid == nil ? plan.system : "", "prompt": plan.prompt, "jpeg": plan.jpeg?.base64EncodedString() ?? "", "reused": sid != nil]
+                try? JSONSerialization.data(withJSONObject: o).write(to: URL(fileURLWithPath: d).appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).json"))
+            }
+            // A reply that hasn't begun after `hedgeAfter` is asked for a second time, and whichever begins first is used: one in ten
+            // took 4-8 s to begin, the rest 1.7.
+            let (merged, feed) = AsyncStream<(Int, ACPConnection.Message)>.makeStream()
+            let prompt = blocks.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
+            let race = Race()
+            @Sendable func ask(_ n: Int, _ sid: String) async {
+                let parts = prompt.compactMap { try? JSONSerialization.jsonObject(with: $0) }
+                let (id, incoming) = c.request("session/prompt", ["sessionId": sid, "prompt": parts], session: sid, timeout: timeout)
+                race.ids.withLock { $0[n] = (id, sid) }
+                for await m in incoming { feed.yield((n, m)) }
+                if race.closed(n) { feed.finish() }
+            }
+            let firstAsk = Task { await ask(0, session) }
+            let model = config.model, hedge = hedgeAfter, system = plan.system + "\nDo not call any tools, read files, or run commands. Reply with ONE JSON object only."
+            let secondAsk = Task {
+                try await Task.sleep(nanoseconds: UInt64(hedge * 1e9))
+                guard race.enter(), let s2 = try? await c.newSession(system: system, model: model) else { return }
+                await ask(1, s2)
+            }
+            defer { firstAsk.cancel(); secondAsk.cancel(); feed.finish() }
+            var winner: Int?
 
             var usage = Usage(), text = "", failure: String?, answered = false
-            for await m in incoming {
+            for await (n, m) in merged {
+                if let winner, n != winner { continue }
+                let pID = race.ids.withLock { $0[n]?.0 ?? 0 }
+                // An error from one while the other is still going isn't the end.
+                if winner == nil, m.body["error"] != nil, (m.body["id"] as? Int) == pID, race.othersOpen(n) { continue }
                 let ev = CLIModel.acpEvent(m.body, promptID: pID, &usage, &text, &failure)
+                if winner == nil, !ev.delta.isEmpty || ev.done {
+                    winner = n; race.decided()
+                    race.ids.withLock { for (k, v) in $0 where k != n { c.cancel(session: v.1) } }
+                }
                 if !ev.delta.isEmpty {
                     if usage.firstTokenSeconds == nil { usage.firstTokenSeconds = Date().timeIntervalSince(started) }
                     onDelta(ev.delta)
                 }
                 if ev.done { answered = true; break }
             }
-            if Task.isCancelled || !answered { c.cancel(session: session) }   // the session is dropped, not reused
+            if Task.isCancelled || !answered { race.ids.withLock { for v in $0.values { c.cancel(session: v.1) } } }   // the session is dropped, not reused
             try Task.checkCancellation()
             if let failure { throw ProviderError(message: "\(config.name): \(failure.prefix(400))") }
             guard answered else {
                 throw ProviderError(message: c.alive ? "\(config.name) didn't answer within \(Int(timeout)) seconds."
                                                      : "Antigravity CLI closed unexpectedly. Is it signed in? Run `agy login` once in Terminal.")
             }
+            // Its own trouble comes as if it were the model's words; one was read out as the answer.
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("⚠"), !text.contains("{\"actions\"") {
+                throw ProviderError(message: "\(config.name): \(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))")
+            }
             guard !text.isEmpty else { throw ProviderError(message: "\(config.name) gave no answer. Is it signed in? Run `agy login` once in Terminal.") }
-            if connection === c {
+            if connection === c, winner != 1 {
                 sessions.append((session, CLIModel.ACPSessionState(system: plan.system, model: config.model, lastUserText: plan.lastUserText, turns: turns + 1)))
                 if sessions.count > Self.maxIdleSessions { sessions.removeFirst() }
             }

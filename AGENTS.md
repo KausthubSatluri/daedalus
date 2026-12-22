@@ -26,7 +26,7 @@ Goal: as fast and reliable as doing it by hand. The user notices every extra sec
 ```sh
 scripts/bootstrap.sh                          # only if vendor/ is missing (it downloads: ask first)
 swift build                                   # debug build
-swift run altitude-tests                      # unit tests; all must pass (535 at the time of writing)
+swift run altitude-tests                      # unit tests; all must pass (550 at the time of writing)
 scripts/build-app.sh                          # release build, signs it, replaces ~/Applications/Daedalus.app
 ```
 After `build-app.sh`, restart the app so the user gets the change:
@@ -119,7 +119,8 @@ tests, including similar phrases that must *not* match, and return what really h
 - Mouse events must carry no modifier flags. Leftover shortcut keys broke clicks.
 - A click needs a short rest on the target and a held press; instant clicks get ignored (pinned tabs, Control Center).
 - In Mission Control, just click. Raising the window's owner there tries to open WindowManager and pops up an error.
-- Scrolling needs trackpad phases, because a scroll smoother (Mos) runs on this Mac.
+- Scrolling needs trackpad phases, because a scroll smoother (Mos) runs on this Mac: without them it moved 3x as far and
+  reversed the direction. With them a negative wheel value scrolls down; don't flip it for "natural scrolling" (`Scroll.swift`).
 - Never use option+arrow: it moves windows here. Never use cmd+Q: it hit the wrong app. `{"quit":"App"}` quits by name and checks.
 - Change words with `{"select":"words"}` and typing, not by clicking small text.
 

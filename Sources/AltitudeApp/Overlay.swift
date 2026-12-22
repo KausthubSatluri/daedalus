@@ -73,6 +73,15 @@ final class OverlayController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// The app in front gets the keyboard back before Daedalus types into it. A panel can only hand it over by leaving the screen, so
+    /// it's taken off and put back at once.
+    func freeKeyboard() async {
+        guard let panel, panel.isVisible, panel.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() else { return }
+        panel.orderOut(nil); panel.orderFrontRegardless()
+        model.log("overlay: keyboard given back")
+        try? await Task.sleep(for: .milliseconds(120))
+    }
+
     /// Clicking the pill or orb: switch from voice to typing.
     func focusTyping() {
         if model.voiceMode { model.stopListening() }
