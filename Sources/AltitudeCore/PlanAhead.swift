@@ -146,14 +146,27 @@ extension Agent {
         let area = CGDisplayBounds(chosenDisplay ?? frame.displayID)
         return await Task.detached {
             guard let pid = InputDriver.appShowing(in: area) ?? InputDriver.appInFront()?.processIdentifier else { return ([], [], false) }
-            return (UIElements.collect(app: pid, area: area, maxCount: 200), PlanAhead.windowTitles(pid), Settle.isBrowser(pid) && UIElements.pageLoading(app: pid) != false)
+            let list = UIElements.collect(app: pid, area: area, maxCount: 200)
+            // A page with next to nothing on it hasn't come yet, whatever the browser says.
+            return (list, PlanAhead.windowTitles(pid), Settle.isBrowser(pid) && (list.filter { $0.role != "menu bar icon" }.count < 12 || UIElements.pageLoading(app: pid) != false))
         }.value
     }
 
     /// Remembers what's on screen just before an action whose result is waited for.
     func rememberScreen(_ frame: Frame) async {
+        async let words = windowWords(frame)
         let now = await look(frame)
+        knownWords = await words
         knownElements = Set(now.elements.map(PlanAhead.key) + now.titles.map(PlanAhead.titleKey))
+    }
+
+    /// All the words of the working window, also the ones deep in a long text field.
+    private func windowWords(_ frame: Frame) async -> String {
+        let area = CGDisplayBounds(chosenDisplay ?? frame.displayID)
+        return await Task.detached {
+            guard let pid = InputDriver.appShowing(in: area) ?? InputDriver.appInFront()?.processIdentifier else { return "" }
+            return PlanAhead.norm(AXTree.lines(AXTree.shared.look(pid: pid, max: 350, budget: 0.3, textLimit: 6000, patient: false)).joined(separator: " "))
+        }.value
     }
 
     /// {"next":"Label"}: waits for that control, then clicks it. Returns why not, or nil.
@@ -234,7 +247,12 @@ extension Agent {
             if let app = InputDriver.appInFront(), PlanAhead.norm(app.localizedName ?? "") == PlanAhead.norm(words), UIElements.attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) != nil {
                 emitAction("expect \"\(words.prefix(30))\" (it's in front)"); return nil
             }
-            let seen = PlanAhead.seen(words, titles: now.titles, elements: now.elements, known: knownElements)
+            var seen = PlanAhead.seen(words, titles: now.titles, elements: now.elements, known: knownElements)
+            // The list has only the start of a long text ("umbrella" added at the end of a note); a list's numbers aren't in its text.
+            if seen == .no, Date().timeIntervalSince(start) > 0.15 {
+                let want = PlanAhead.norm(words).replacingOccurrences(of: #"^\d{1,2}[.)] "#, with: "", options: .regularExpression)
+                if want.count >= 3, await windowWords(frame).contains(want) { seen = knownWords.contains(want) ? .old : .new }
+            }
             // There all along: give the last action a moment to show its own result before taking that as the answer.
             if seen == .new || (seen == .old && Date().timeIntervalSince(start) > 1) {
                 emitAction(String(format: "expect \"%@\" (seen in %.2fs)", String(words.prefix(30)), Date().timeIntervalSince(start)))

@@ -69,6 +69,7 @@ public final class Agent: @unchecked Sendable {
     private var lastFull: Frame?             // the last whole-screen screenshot the model saw
     private var zoomRegion: CGRect?          // the next step looks at this area only (global points)
     private var elements: [UIElement] = []   // this step's numbered UI elements, for {"press":n}
+    var knownWords = ""
     var knownElements: Set<String> = []      // what was on screen before the last {"next"}, to tell what just appeared
     private var told: [String] = []          // recent answers spoken to the user, kept across tasks (an EID read out early on)
     private var findings: [String] = []      // facts the model read this task ("found"), shown back every step
