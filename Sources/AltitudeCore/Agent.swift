@@ -168,7 +168,7 @@ public final class Agent: @unchecked Sendable {
         lock.withLock { context.reset(); lastSentHash = nil }
     }
 
-    private func emit(_ e: AgentEvent) { onEvent?(e) }
+    func emit(_ e: AgentEvent) { onEvent?(e) }
     func emitAction(_ s: String) { emit(.action(s)) }
 
     /// Pill text. Spoken only for things the user must hear (errors, pauses); replies are spoken via `say`.
@@ -1383,6 +1383,7 @@ public final class Agent: @unchecked Sendable {
             let e = elements[n - 1]
             if !UIElements.isReachable(e) { return "element \(n) (\(e.label.prefix(30))) is hidden right now (covered, or in a collapsed sidebar or menu): nothing was clicked. Reveal it first, or use a keyboard shortcut" }
             describe("press \(n) \(e.role) \(e.label.prefix(30))")
+            if let pid = InputDriver.appInFront()?.processIdentifier, UIElements.pressMenuItem(e, app: pid) { return nil }
             await input.click(UIElements.clickPoint(e))
         }
         else if Self.readsScreen(a["read"]) {

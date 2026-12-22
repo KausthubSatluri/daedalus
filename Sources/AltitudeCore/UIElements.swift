@@ -211,10 +211,12 @@ public enum UIElements {
     }
 
     static func walk(_ root: AXUIElement, visible: CGRect, into out: inout [UIElement], max: Int, deadline: Date) {
-        var queue: [(AXUIElement, Int)] = [(root, 0)]
+        // An open menu reaches past its window ("Scientific" under Calculator's small button): it's clipped by the screen only.
+        let screen = CGDisplayBounds(Screen.displayID(at: CGPoint(x: visible.midX, y: visible.midY)))
+        var queue: [(AXUIElement, Int, CGRect)] = [(root, 0, visible)]
         var i = 0
         while i < queue.count, out.count < max, Date() < deadline {
-            let (el, depth) = queue[i]; i += 1
+            let (el, depth, clip) = queue[i]; i += 1
             let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
                          "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute] as CFArray
             var values: CFArray?
@@ -229,6 +231,7 @@ public enum UIElements {
                 f = real(CGRect(origin: p, size: s)) ?? .null
             }
             // Off-screen parts of a long page: skip the branch (its children are off-screen too, mostly).
+            let visible = role == "AXMenu" ? screen : clip
             if !f.isNull, depth > 1, !f.intersects(visible) { continue }
             // Short labels (sidebar folders in Obsidian, Finder's file names, web list items) are often plain text
             // in a clickable group, with no button role: list them as "text" so they can be pressed too.
@@ -256,7 +259,7 @@ public enum UIElements {
                 if kind != "menu" && kind != "popup" && kind != "combo" { /* still look inside: links hold buttons */ }
             }
             if depth < 40, let kids = v[8] as? [AXUIElement] {
-                for k in kids.prefix(300) { queue.append((k, depth + 1)) }
+                for k in kids.prefix(300) { queue.append((k, depth + 1, visible)) }
             }
         }
     }
@@ -291,6 +294,33 @@ public enum UIElements {
             if attr(field, kAXSelectedTextAttribute) as? String == wanted { return nil }
         }
         return cannot
+    }
+
+    /// Where the link under a point goes.
+    static func link(at p: CGPoint) -> String? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success else { return nil }
+        for _ in 0..<5 {
+            guard let el = hit else { return nil }
+            if attr(el, kAXRoleAttribute) as? String == "AXLink" { return (attr(el, "AXURL") as? URL)?.absoluteString }
+            hit = attr(el, kAXParentAttribute).map { $0 as! AXUIElement }
+        }
+        return nil
+    }
+
+    /// Picks an item of an open menu. A click there first brought the window behind it forward, which closed the menu.
+    static func pressMenuItem(_ e: UIElement, app pid: pid_t) -> Bool {
+        guard e.role == "menu item" else { return false }
+        for root in [AXUIElementCreateApplication(pid), AXUIElementCreateSystemWide()] {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(e.center.x), Float(e.center.y), &hit) == .success else { continue }
+            for _ in 0..<4 {
+                guard let el = hit else { break }
+                if attr(el, kAXRoleAttribute) as? String == "AXMenuItem" { return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success }
+                hit = attr(el, kAXParentAttribute).map { $0 as! AXUIElement }
+            }
+        }
+        return false
     }
 
     /// Presses the close button of each of an app's windows.

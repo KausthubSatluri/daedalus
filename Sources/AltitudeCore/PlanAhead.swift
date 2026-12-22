@@ -173,13 +173,22 @@ extension Agent {
                 if let l = last, abs(l.center.x - e.center.x) < 2, abs(l.center.y - e.center.y) < 2, new || Date().timeIntervalSince(start) > 0.5,
                    UIElements.isReachable(e) {
                     emitAction(String(format: "next %@ %@ (found in %.2fs)", e.role, String(e.label.prefix(30)), Date().timeIntervalSince(start)))
+                    if let pid = InputDriver.appInFront()?.processIdentifier, UIElements.pressMenuItem(e, app: pid) { return nil }
                     await input.click(UIElements.clickPoint(e))
                     return nil
                 }
                 last = e; several = 0
             case .several(let n):
                 several = n; last = nil; severalSince = severalSince ?? Date()
-                if Date().timeIntervalSince(severalSince!) > 0.8 { return "\(n) things are called \"\(label)\": press the right one" }   // more waiting won't tell them apart
+                // The same link twice (a suggestion and the full list) is one link.
+                let links = now.filter { $0.role == "link" && PlanAhead.norm($0.label) == PlanAhead.norm(label) }
+                if links.count == n, Date().timeIntervalSince(severalSince!) > 0.2, let first = links.first {
+                    let to = links.map { UIElements.link(at: UIElements.clickPoint($0)) }
+                    if let u = to[0], to.allSatisfy({ $0 == u }) {
+                        emitAction("next link \(first.label.prefix(30)) (\(n) of them, all to one place)"); await input.click(UIElements.clickPoint(first)); return nil
+                    }
+                }
+                if Date().timeIntervalSince(severalSince!) > 0.8 { emit(.step("several: " + now.filter { PlanAhead.norm($0.label) == PlanAhead.norm(label) }.map { "\($0.role) \(Int($0.center.x)),\(Int($0.center.y)) \(UIElements.link(at: UIElements.clickPoint($0)) ?? "-")" }.joined(separator: "; "))); return "\(n) things are called \"\(label)\": press the right one" }   // more waiting won't tell them apart
             case .none: several = 0; last = nil; severalSince = nil
             }
             try await Task.sleep(nanoseconds: 60_000_000)
