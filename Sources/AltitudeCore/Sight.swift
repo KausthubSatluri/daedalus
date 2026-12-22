@@ -137,7 +137,7 @@ extension UIElements {
                 let e = queue[i]; i += 1
                 switch attr(e, kAXRoleAttribute) as? String {
                 case "AXButton": if let t = attr(e, kAXTitleAttribute) as? String, !t.isEmpty { buttons.append(t) }
-                case "AXStaticText": if let t = attr(e, kAXValueAttribute) as? String, !t.isEmpty { words.append(t) }
+                case "AXStaticText": if let t = attr(e, kAXValueAttribute) as? String, !t.isEmpty, !t.hasSuffix(":") { words.append(t) }
                 default: queue += (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
                 }
             }

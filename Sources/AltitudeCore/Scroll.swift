@@ -155,6 +155,24 @@ public enum Scroll {
             .filter { !$0.label.isEmpty && !$0.frame.isNull }.map { Text(role: $0.role, label: $0.label, frame: $0.frame) }
     }
 
+    /// Straight to the words, by asking the app to show that element: one read of the page instead of one per screenful. Nil when the app doesn't do that.
+    static func jump(_ words: String, pane: Pane, near x: CGFloat) -> Sought? {
+        guard let el = pane.element else { return nil }
+        let items = AXTree.shared.walk(el, clip: nil, max: 3000, deadline: Date() + 1.2, textLimit: 300).0.filter { !$0.label.isEmpty && !$0.frame.isNull }
+        guard let hit = find(words, in: items.map { Text(role: $0.role, label: $0.label, frame: $0.frame) }, pane: pane.frame, near: x),
+              let item = items.first(where: { $0.frame == hit.frame && $0.label == hit.label }) else { return nil }
+        if shows(hit.frame, in: pane.frame), hit.frame.midY < pane.frame.minY + pane.frame.height * 0.67 { return .found(hit.frame, scrolled: false) }
+        guard AXUIElementPerformAction(item.element, "AXScrollToVisible" as CFString) == .success else { return nil }
+        var last = hit.frame
+        for _ in 0..<8 {   // a smooth scroll takes a moment: until it's there and has stopped
+            Thread.sleep(forTimeInterval: 0.06)
+            guard let f = UIElements.frame(item.element) else { return nil }
+            if f == last, f != hit.frame { break }
+            last = f
+        }
+        return shows(last, in: pane.frame) ? .found(last, scrolled: last != hit.frame) : nil
+    }
+
     /// The pane as it looks now, small and gray. Empty if there's no picture.
     static func picture(_ pane: CGRect) async -> [UInt8] {
         var id = CGMainDisplayID(), count: UInt32 = 0
@@ -193,6 +211,12 @@ extension InputDriver {
         guard !dryRun else { return .unreadable }
         guard let pid = await Self.appAt(p), let pane = await Task.detached(operation: { Scroll.pane(at: p, app: pid) }).value else { return .unreadable }
         await move(to: p)
+        if case .found(let f, let scrolled)? = await Task.detached(operation: { Scroll.jump(words, pane: pane, near: p.x) }).value {
+            // At the very bottom, what belongs to it (a chart under its heading) is still out of sight.
+            let low = f.midY > pane.frame.minY + pane.frame.height * 0.67
+            if low { await scroll(at: p, points: Scroll.clamp(-Int(f.midY - (pane.frame.minY + pane.frame.height * 0.3)), pane: pane.frame.height)); try? await Task.sleep(nanoseconds: 200_000_000) }
+            return .found(f, scrolled: scrolled || low)
+        }
         let until = Date() + 12
         return await Scroll.seek(words, pane: pane.frame, near: p.x,
                                  stop: { Task.isCancelled || Date() > until || hypot(Self.pointer.x - p.x, Self.pointer.y - p.y) > 40 },
