@@ -44,7 +44,7 @@ Only tabs the agent opened are closed, and only after a successful capture.
 ## Built: one connection, many requests
 `Antigravity` keeps one `agy acp` process and gives every request its own session; a task's next step goes back to its own. Stopping
 or failing one request leaves the others alone. `CLIModel.warm` starts the process when Daedalus opens or hears its name, and
-again at the first words if it has exited after 60 s idle. Background talk can therefore keep the process running while
+again at the first words if it has exited (since 2026-12-21 after 10 minutes idle, before that 60 s). Background talk can therefore keep the process running while
 Daedalus is open and listening, but nothing is sent to the model.
 
 Measured in the same way with a screenshot (`altitude-tests cli-parallel <shot.jpg>`): first reply 3.14, 2.94, 2.99 s cold and

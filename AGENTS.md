@@ -87,6 +87,10 @@ The model's `seen`, `note` and spoken answers can be wrong: check them against t
 (`~/Library/Caches/Altitude/shots`, the last 40). Crash reports: `~/Library/Logs/DiagnosticReports`.
 For macOS's side use `/usr/bin/log show` (in zsh, plain `log` is something else) with a window of a few seconds; hours take minutes.
 
+### Speed
+`docs/speed.md`: where the time goes, what was tried, what is left. Read it before changing prompts, waits, `Routes` or the model connection. Check what a faster
+version really did (the file, the board, the page), not what it said.
+
 ## Must not change
 The app was renamed, but these keep the old name on purpose:
 - Bundle id `dev.altitude.Altitude`: macOS ties permissions to it.
