@@ -81,6 +81,19 @@ public enum QuickCommand: Equatable, Sendable {
         return words.count <= 5 && ["pause", "play", "resume", "stop", "mute", "unmute", "skip", "next"].contains(words.first.map(String.init) ?? "")
     }
 
+    /// Whether these words will be carried out without the model. "Close this pop-up" reads like "close <app>", but no such app is open.
+    @MainActor public static func runsHere(_ text: String) -> Bool {
+        if isStop(text) { return true }
+        guard let qs = parseAll(text) else { return false }
+        return qs.allSatisfy { q in
+            switch q {
+            case .openApp(let n): return findApp(n) != nil || sites[n] != nil
+            case .quit(let n, let exact): return runningApp(n, exact: exact) != nil
+            default: return true
+            }
+        }
+    }
+
     public static func isStop(_ text: String) -> Bool {
         let t = normalize(text)
         return ["stop", "stop it", "stop that", "stop scrolling", "stop stop", "cancel", "never mind", "nevermind", "hold on", "pause", "halt", "enough"].contains(t)
@@ -186,7 +199,8 @@ public enum QuickCommand: Equatable, Sendable {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }
         let names = running.compactMap(\.localizedName)
         let spoken = squash(spoken) == "settings" ? "system settings" : spoken
-        let n = exact ? names.first { squash($0) == squash(spoken) } : bestMatch(spoken, in: names)
+        // "Apple Maps" is called Maps.
+        let n = exact ? names.first { squash($0) == squash(spoken) || "apple" + squash($0) == squash(spoken) } : bestMatch(spoken, in: names)
         return n.flatMap { n in running.first { $0.localizedName == n } }
     }
 }

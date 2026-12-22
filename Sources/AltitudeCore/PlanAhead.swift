@@ -14,6 +14,7 @@ public enum PlanAhead {
         """
     static let rule = """
         2. Plan ahead: every look at the screen costs the user 2-3 seconds, so when you know the app, send the whole sequence in one reply. Link the parts with "menu", "next" and "expect": each is checked on the real screen, and if one doesn't match, the rest is not run and you get a new screenshot. Example: {"key":"cmd+n"},{"expect":"Untitled"},{"type":"Hello"}. After the screen changes never use "press" numbers or x,y from this screenshot. Stop and look only when you must read something, choose between results, don't know the names, or are about to close, delete, send or pay. With done=true, end on an "expect" if the result could fail.
+        Daedalus checks these itself and tells you when one fails: press, next, menu, expect, select, open, quit, new, and scroll to words. So don't look again only to confirm one: if it completes the request, set done=true in that same reply. If you can work out what will show (the result of a sum, a window's title, the month you go to), end with {"expect":"that"} and done=true instead of looking.
         """
 
     /// A listed label without its value: fields are listed as: name = "value".
@@ -68,7 +69,9 @@ public enum PlanAhead {
     public static func seen(_ words: String, titles: [String], elements: [UIElement], known: Set<String>) -> Seen {
         let want = norm(words)
         guard !want.isEmpty else { return .no }
-        let keys = titles.filter { norm($0).contains(want) }.map(titleKey) + elements.filter { $0.label.lowercased().contains(want) }.map(key)
+        // Calculator tells macOS its result in words: "eleven point five two".
+        let spelt = Double(want.replacingOccurrences(of: ",", with: "")).flatMap { NumberFormatter.localizedString(from: NSNumber(value: $0), number: .spellOut) as String? } ?? want
+        let keys = titles.filter { norm($0).contains(want) }.map(titleKey) + elements.filter { let l = $0.label.lowercased(); return l.contains(want) || l == spelt }.map(key)
         return keys.isEmpty ? .no : keys.contains { !known.contains($0) } ? .new : .old
     }
     public static func titleKey(_ t: String) -> String { "title|" + norm(t) }
@@ -153,7 +156,7 @@ extension Agent {
                 if let l = last, abs(l.center.x - e.center.x) < 2, abs(l.center.y - e.center.y) < 2, new || Date().timeIntervalSince(start) > 0.5,
                    UIElements.isReachable(e) {
                     emitAction(String(format: "next %@ %@ (found in %.2fs)", e.role, String(e.label.prefix(30)), Date().timeIntervalSince(start)))
-                    await input.click(e.center)
+                    await input.click(UIElements.clickPoint(e))
                     return nil
                 }
                 last = e; several = 0

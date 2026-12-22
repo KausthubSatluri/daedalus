@@ -358,6 +358,14 @@ public final class InputDriver: @unchecked Sendable {
     }
     public static var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+    /// Whether the keyboard goes to a text field, as far as macOS says.
+    private func focusTakesText() -> Bool {
+        guard let pid = keyTarget ?? InputDriver.appInFront()?.processIdentifier else { return true }
+        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let f = UIElements.attr(app, kAXFocusedUIElementAttribute), let r = UIElements.attr(f as! AXUIElement, kAXRoleAttribute) as? String else { return false }
+        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(r)
+    }
+
     /// `atOnce`: in a few large pieces, for addresses.
     public func type(_ text: String, atOnce: Bool = false) async {
         if !dryRun { await freeKeyboard?() }
@@ -365,7 +373,9 @@ public final class InputDriver: @unchecked Sendable {
         guard !dryRun else { return }
         // Chunked unicode typing: one event pair per chunk unless a per-key delay is wanted.
         // Line breaks use shift+return so multi-line drafts never accidentally send a chat message or submit a form.
-        let chunk = speed.keyDelay == 0 || atOnce ? 16 : 1
+        // Only text fields take a chunk whole: Calculator kept the first digit of each ("64*0.18" became 6).
+        let oneByOne = !atOnce && speed.keyDelay == 0 && text.count <= 80 && !focusTakesText()
+        let chunk = !oneByOne && (speed.keyDelay == 0 || atOnce) ? 16 : 1
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         for (idx, line) in lines.enumerated() {
             if idx > 0 {
@@ -381,7 +391,8 @@ public final class InputDriver: @unchecked Sendable {
                     e.flags = []   // a fresh event can inherit modifiers from the last combo (cmd+end), turning letters into shortcuts
                     postKey(e)
                 }
-                if speed.keyDelay > 0 { try? await Task.sleep(nanoseconds: UInt64((atOnce ? 0.004 : speed.keyDelay) * 1e9)) }
+                if oneByOne { try? await Task.sleep(nanoseconds: 12_000_000) }
+                else if speed.keyDelay > 0 { try? await Task.sleep(nanoseconds: UInt64((atOnce ? 0.004 : speed.keyDelay) * 1e9)) }
             }
         }
     }

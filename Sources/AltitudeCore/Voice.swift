@@ -184,6 +184,9 @@ public final class Listener: @unchecked Sendable {
     public var onText: (@Sendable (String) -> Void)?
     /// What you've said so far in the current turn, updated about once a second while you talk. Display only.
     public var onPartial: (@Sendable (String) -> Void)?
+    fileprivate var pausedAt = ""
+    /// The words so far, 0.2-0.3 s into a pause that may be the end of the turn, with the hearing before that one.
+    public var onPause: (@Sendable (String, String) -> Void)?
     public var onLevel: (@Sendable (Float) -> Void)?
     public var onSpeaking: (@Sendable (Bool) -> Void)?
     public private(set) var muted = false
@@ -344,7 +347,7 @@ public final class Listener: @unchecked Sendable {
     /// Throws away what you've said this turn (Esc): nothing is sent.
     public func discard() { queue.async { if self.speaking { self.reset(); self.onSpeaking?(false) } } }
 
-    private func reset() { segment = []; heardYou = false; misses = 0; checkedAt = 0; justWoken = false; calledAt = 0; speaking = false; quietSamples = 0; partialAt = 0; lastDraft = ""; drafted = nil; otherDraft = ""; utterance += 1; live?.cancel() }
+    private func reset() { segment = []; heardYou = false; misses = 0; checkedAt = 0; justWoken = false; calledAt = 0; speaking = false; quietSamples = 0; partialAt = 0; lastDraft = ""; drafted = nil; otherDraft = ""; pausedAt = ""; utterance += 1; live?.cancel() }
 
     fileprivate func dropNotYou(_ sim: Float, keep: [Float]) {
         reset(); onSpeaking?(false); onIgnored?(sim)
@@ -454,6 +457,8 @@ public final class Listener: @unchecked Sendable {
         }
         if speaking {
             segment += samples
+            // The last hearing already reached into this silence: no need for another to know the words so far.
+            if quietSamples >= 3200, onWake == nil, let d = drafted, d.through >= segment.count - quietSamples { pause(d.text) }
             if onWake == nil { live?.append(samples) }
             if onWake != nil, hearName() { return }
             if checkVoice() { return }
@@ -465,7 +470,7 @@ public final class Listener: @unchecked Sendable {
             else if wordsOver() { endTurn() }
             // First draft after 1.2 s: shorter clips make Whisper repeat itself ("open my, open my").
             else if live == nil, onWake == nil, !partialBusy, segment.count >= 19200,
-                    segment.count - partialAt >= 16000 * 7 / 10 || (quietSamples >= 4000 && partialAt < segment.count - quietSamples) {
+                    segment.count - partialAt >= 16000 * 7 / 10 || (quietSamples >= 3200 && partialAt < segment.count - quietSamples) {
                 // Live transcript: re-read the turn so far off the capture queue; a stale result is dropped. It also
                 // tells the end-of-turn check whether your words so far trail off. So there's always one just after you stop:
                 // an older one missed the last word ("some slowdowns in").
@@ -493,8 +498,15 @@ extension Listener {
                 guard !heard.text.isEmpty else { return }
                 self.lastDraft = heard.text
                 self.onPartial?(heard.text)
+                if let end = heard.wordsEnd, audio.count - end >= 2400 { self.pause(heard.text) }
             }
         }
+    }
+
+    /// Tells once per wording that a pause has begun.
+    fileprivate func pause(_ text: String) {
+        guard !text.isEmpty, text != pausedAt, !Self.unfinished(text) else { return }
+        pausedAt = text; onPause?(text, otherDraft)
     }
 
     /// The speech model hears no more words although the room isn't quiet, or never heard any.

@@ -335,7 +335,7 @@ final class AppModel: ObservableObject {
             loadVoicePrint()
             l.profile = VoicePrint.loadProfile()
             l.voice = settings.onlyMyVoice ? voicePrint : nil
-            l.onText = nil; l.onPartial = nil; l.onLevel = nil; l.onSpeaking = nil; l.onJudged = nil
+            l.onText = nil; l.onPartial = nil; l.onPause = nil; l.onLevel = nil; l.onSpeaking = nil; l.onJudged = nil
             l.onIgnored = nil   // a video playing all day shouldn't fill the log
             l.onRestart = { why in Task { @MainActor in self.log("voice: microphone reopened" + (why.map { " failed: \($0)" } ?? "")) } }
             l.onRequest = { rest in Task { @MainActor in self.heardFinal(rest) } }
@@ -456,6 +456,7 @@ final class AppModel: ObservableObject {
                         self.heardFinal(t)
                     } }
                     l.onPartial = { t in Task { @MainActor in self.hear(t, final: false) } }
+                    l.onPause = { t, before in Task { @MainActor in self.paused(t, before: before) } }
                     l.onLevel = { v in Task { @MainActor in self.speakingLevel = v } }
                     l.onSpeaking = { s in Task { @MainActor in withAnimation(Motion.quick) { self.userSpeaking = s } } }
                     l.setMuted(self.muted)
@@ -547,15 +548,15 @@ final class AppModel: ObservableObject {
     func finishTurn() { log("voice: send pressed"); listener?.finish() }
     func discardTurn() { log("voice: turn discarded"); listener?.discard(); withAnimation(Motion.quick) { heard = "" } }
 
-    private var lastDraft = ""
+    /// A pause that may be the end of your turn: the model starts on it now.
+    private func paused(_ text: String, before: String) {
+        guard !working, confirmQuestion == nil, !WakeWord.isDismissal(text), !QuickCommand.runsHere(text) else { return }
+        agent?.prepare(text, note: Hearing.note(text, draft: before))
+    }
+
     /// Live transcript under the pill: drafts while you talk (shown only, never acted on), then the final words.
     func hear(_ text: String, final: Bool) {
         log(final ? "heard(\(text))" : "hearing(\(text))")
-        // Sounds like a whole sentence, and nothing more for a moment: probably all of it.
-        if !final, text != lastDraft, text.last.map({ ".?!".contains($0) }) == true, !working {
-            Task { [weak self] in try? await Task.sleep(for: .milliseconds(120)); if let self, self.lastDraft == text, !self.working { self.agent?.prepare(text) } }
-        }
-        lastDraft = final ? "" : text
         if !final { CLIModel.warm(settings.active) }   // it exits after a quiet minute: start it again while you're still talking
         withAnimation(Motion.quick) { heard = text }
         heardHide?.cancel()

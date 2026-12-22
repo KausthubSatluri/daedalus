@@ -101,7 +101,7 @@ public struct ContextWindow {
     /// what was done, found and said is repeated in full in the newest message: together they were over half of every request.
     public static func remembered(_ user: String) -> String {
         var s = user[...]
-        for list in ["\nUI elements here (click", "\nScreens: 1 ", "\nAlso running, not visible now ("] {   // always the last parts, in this order
+        for list in ["\nWindows on screen, front to back: ", "\nUI elements here (click", "\nThe words in the front window", "\nScreens: 1 ", "\nAlso running, not visible now ("] {   // always the last parts, in this order
             if let r = s.range(of: list) { s = s[..<r.lowerBound] }
         }
         let repeated = ["Your plan: ", "Done so far in this task (", "Facts you found earlier in this task (", "What you told the user recently ("]

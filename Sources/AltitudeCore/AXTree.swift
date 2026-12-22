@@ -75,7 +75,7 @@ public final class AXTree: @unchecked Sendable {
     static func title(_ w: AXUIElement) -> String { UIElements.attr(w, kAXTitleAttribute) as? String ?? "" }
 
     /// `window`: part of a window's title; the one in use otherwise. `all`: also what is scrolled out of view.
-    public func look(pid: pid_t, window: String? = nil, all: Bool = false, max: Int = 400, budget: Double = 2, textLimit: Int = 160, main: Bool = false) -> Look {
+    public func look(pid: pid_t, window: String? = nil, all: Bool = false, max: Int = 400, budget: Double = 2, textLimit: Int = 160, main: Bool = false, patient: Bool = true) -> Look {
         let t0 = Date(), app = AXUIElementCreateApplication(pid)
         var r = Look()
         r.front = InputDriver.appInFront()?.localizedName ?? ""
@@ -92,6 +92,7 @@ public final class AXTree: @unchecked Sendable {
         }
         r.window = Self.title(w); r.frame = UIElements.frame(w) ?? .null
         (r.items, r.cut) = walk(w, clip: all ? nil : r.frame, max: max, deadline: t0 + budget, textLimit: textLimit, only: main ? "AXLandmarkMain" : nil)
+        guard patient else { r.seconds = Date().timeIntervalSince(t0); return r }
         // A web or Electron app asked for the first time builds its list now: wait until it stops growing.
         let noPage = !r.items.isEmpty && Self.parts(of: w, where: { _ in false }, deadline: Date() + 0.5, role: "AXWebArea").isEmpty
         if fresh || (noPage && UIElements.askAgainForWeb(pid)) {

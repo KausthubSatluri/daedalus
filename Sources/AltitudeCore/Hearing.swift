@@ -97,6 +97,15 @@ public enum Hearing {
         return parts.isEmpty ? nil : "[speech note: " + parts.joined(separator: "; ") + "]"
     }
 
+    /// Whether a plan asked for with one speech note still holds for the finished words, whose note may have changed since. Another hearing of a
+    /// longer sentence is no reason to ask again; in a few words, or with an app it may have meant, it is.
+    public static func agrees(prepared: String?, final: String) -> Bool {
+        let r = #"\[speech note:[^\]]*\]"#, note = final.range(of: r, options: .regularExpression).map { String(final[$0]) }
+        if note == prepared { return true }
+        func app(_ n: String?) -> String? { n.flatMap { $0.range(of: "sounds like the app [^\\];]*", options: .regularExpression).map { r in String(n![r]) } } }
+        return app(note) == app(prepared) && Routes.plain(final).split(separator: " ").count > 4
+    }
+
     public static func note(_ text: String, draft: String) -> String? {
         note(text, draft: draft, names: QuickCommand.installedApps().map(\.name))
     }
