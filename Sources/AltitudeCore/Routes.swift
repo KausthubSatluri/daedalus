@@ -20,9 +20,16 @@ public enum Routes {
     /// Your words without the note on other ways they were heard: with it, a spoken request never was "the same" as before.
     public static func plain(_ s: String) -> String { s.replacingOccurrences(of: #"\s*\[speech note:[^\]]*\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
 
+    /// "Sort these", "close this pop-up": what's meant is whatever is on screen then, so the way taken last time means nothing the next time.
+    public static func points(_ request: String) -> Bool {
+        // "This week", "it takes": nothing on screen is meant.
+        let s = plain(request).lowercased().replacingOccurrences(of: #"\b(this|next) (week|month|year|weekend|morning|afternoon|evening)\b|\b(does|will|would|did|can) it (take|cost)\b|\b(is|are) there\b"#, with: " ", options: .regularExpression)
+        return !Set(s.split { !$0.isLetter }.map(String.init)).isDisjoint(with: ["this", "these", "that", "those", "here", "it", "them", "there"])
+    }
+
     /// Whether a way may be kept for this request: it says enough to be told apart, and nothing in the way deletes, sends or buys.
     public static func keeps(_ asked: String, _ steps: [String]) -> Bool {
-        words(asked).count >= 2 && !steps.contains { s in
+        !points(asked) && words(asked).count >= 2 && !steps.contains { s in
             guard let o = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] else { return true }
             return ((o["next"] as? String) ?? (o["menu"] as? [String])?.last).map(PlanAhead.mustLookFirst) == true
         }
@@ -42,7 +49,7 @@ public enum Routes {
 
     /// The same request as before, in other small words at most: its way can be taken without asking the model.
     public static func same(_ request: String, in routes: [Route]) -> Route? {
-        let want = words(request); guard want.count >= 2 else { return nil }
+        let want = words(request); guard want.count >= 2, !points(request) else { return nil }
         return routes.last { words($0.asked) == want && numbers($0.asked) == numbers(request) }
     }
     private static func numbers(_ s: String) -> [String] { plain(s).split { !$0.isNumber }.map(String.init) }

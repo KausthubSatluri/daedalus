@@ -26,7 +26,7 @@ Goal: as fast and reliable as doing it by hand. The user notices every extra sec
 ```sh
 scripts/bootstrap.sh                          # only if vendor/ is missing (it downloads: ask first)
 swift build                                   # debug build
-swift run altitude-tests                      # unit tests; all must pass (677 at the time of writing)
+swift run altitude-tests                      # unit tests; all must pass (688 at the time of writing)
 scripts/build-app.sh                          # release build, signs it, replaces ~/Applications/Daedalus.app
 ```
 After `build-app.sh`, restart the app so the user gets the change:
@@ -70,7 +70,7 @@ Needs Settings > "Let coding agents on this Mac use Daedalus", and the app runni
   notification yet; an app open only on another desktop may list no window.
 
 How it's made: `Control.swift` (socket, requests, what needs `--sure`), `AXTree.swift` (reading and pressing through Accessibility). `scripts/test-dae.py` tries it on real
-apps in the background and checks each result another way (about 20 s): run it after changing either. `QUICK=1 scripts/build-app.sh && scripts/restart-app.sh` for trying a change.
+apps in the background and checks each result another way (about 20 s): run it after changing either. `QUICK=1 scripts/build-app.sh && scripts/restart-app.sh` for trying a change (without QUICK it also makes a disk image, for which macOS may ask about a removable volume and wait).
 
 ### The user's voice
 Settings > Voice > "Record sentences…" (or `--voice-set`) keeps the user reading 30 known sentences, in quiet, over music and over talking, in

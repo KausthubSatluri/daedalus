@@ -1381,6 +1381,8 @@ do {
     check(two?["done"] as? Bool == true && two?["say"] as? String == "They are {blue}.", "a reply in two objects is one reply")
     check(StreamingActionParser.parseReply("{\"actions\":[{\"press\":1}") == nil, "a reply cut off is not a reply")
     for (say, yes) in [("The accent color is Multicolor, and yes, it is in Dark mode.", true), ("Checking your screen resolution in Settings.", false), ("Do you want me to close Dictionary?", false), ("Let me look at that page first.", false), ("Terminal is idle at the prompt.", true)] { check(Agent.isAnswer(say) == yes, "an answer ends the task: \(say)") }
+    for (say, yes) in [("Sort these by size", true), ("Close this pop-up", true), ("What do I have on my calendar this week?", false), ("How long does it take to drive to Boston?", false), ("Check my Antigravity usage", false)] { check(Routes.points(say) == yes, "remembered ways: \(say)") }
+    check(!Routes.keeps("Sort these by size", ["{\"open\":\"Finder\"}", "{\"next\":\"Size\"}"]), "a way for what was on screen isn't kept")
     check(Hearing.agrees(prepared: nil, final: "Open the practice folder in here."), "prepared: no notes")
     check(Hearing.agrees(prepared: nil, final: "Go to the battery page and open it [speech note: also heard as \"go to the batter page\"]"), "prepared: another hearing of a long sentence")
     check(!Hearing.agrees(prepared: nil, final: "Goes then [speech note: also heard as \"go zen\"]"), "prepared: a few words heard two ways are asked again")

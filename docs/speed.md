@@ -5,7 +5,17 @@ Goal: real tasks in 20% of the time they took, without giving up a right answer.
 rough. A real spoken clean-up session showed much less gain: it was mostly one-step requests, still about 3 s each.
 
 ## Round two (2026-12-22): requests the model handles all the way
-Requests about what's on screen, on real apps and pages. @@RESULTS@@
+Requests about what's on screen, on real apps and pages, each result checked on screen.
+
+| | Before | After |
+|---|---|---|
+| Spoken, 13 requests used while tuning (1-2 runs each) | 4.0 s | 1.5 s (-61%) |
+| Spoken, 8 requests never tuned for (one run each) | 4.3 s | 1.4 s (-67%) |
+| Typed, 11 requests used while tuning (about 3 runs each) | 4.0 s | 2.4 s (-40%) |
+| Typed, 24 requests never tuned for (mostly one run each) | 7.7 s | 4.6 s (-39%) |
+
+Spoken times count from the moment the turn is over, about 0.9 s after the last word (1.3 s after a long sentence). Spoken with a computer voice; typed requests get no head start.
+Not better: a page's "next" button far down (4.4 to 5.5 s, but before it only claimed to have pressed it), a table on a heavy page (6.2 to 7.1 s), directions in Maps (9.2 to 8.4 s).
 
 What did it, largest first:
 1. **The window as text, not a picture** (`Sight`). A picture adds 0.5 s to the wait for the first word, whatever its size; the length of the text doesn't matter (12k or 18k tokens:
@@ -21,9 +31,12 @@ What did it, largest first:
 6. **Straight to named words**: `AXScrollToVisible` on the element instead of a screenful at a time (3.0 to 1.6 s, 2.3 to 1.0 s).
 
 Wrong before, found by checking the outcome: a link over two lines was clicked in the empty middle of its box; Calculator took only the first digit of each chunk typed; a row was pressed
-instead of the link in it; menu items beyond the window's edge weren't seen, and clicking one brought the window behind it forward. All four were reported as done.
+instead of the link in it; menu items beyond the window's edge weren't seen, and clicking one brought the window behind it forward. All four were reported as done. "Sort these" was remembered as
+a fixed way and would have been repeated blindly in another window: requests that point at the screen aren't remembered any more. Read as text, a window didn't say which option is chosen or how
+long a list is (the default resolution was given as the one in use, 16 files counted for 18): the text now says "on", "selected" and the number of rows, or the model asks for the picture.
 
 Tried, without gain: replacing the CLI's own 5k tokens of system prompt (1.15 s against 1.13), a much shorter prompt of ours with the picture (1.63 against 1.62).
+Asking for the next step while the window still settles: 5.2 s against 4.8 on a settings page, whose content keeps arriving, so the early question was thrown away. Taken out.
 Left alone: ending a turn sooner. The reply isn't there before the turn is over anyway.
 
 `ALTITUDE_WORDS=0` gives pictures at every step again, for comparing.
@@ -85,8 +98,8 @@ So: fewer looks first, then an earlier start, then shorter waits. Faster settlin
 
 ## Ideas, by expected gain
 1. **The first word is the floor now**: 1.1-1.4 s, over half of a one-look request. Nothing on this Mac shortens it; only a faster model or connection would.
-2. **Overlap in tasks of several looks**: ask with the first reading of the window after the actions and drop the answer if the text changes while it settles. Worth 0.3-0.6 s per look
-   that isn't the first or a page being read; those are few now. Costs quota when dropped.
+2. **Closing many tabs**: still one look per tab (17 looks for one real request). Code could go through the tabs and close those with the words in their title, but going through them
+   also loads the sleeping ones.
 3. **Several things with one name** ("Show Detail" twice, a language twice) still cost a look. The model could name what it's next to.
 4. **Apple Maps** and other apps that say little about their lists: 10-24 s, several looks.
 5. **A picture and the text at once** for requests that may need either: no second round, twice the quota. Now the text goes first, and about one in ten asks for the picture.

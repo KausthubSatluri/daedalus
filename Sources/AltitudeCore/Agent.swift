@@ -635,7 +635,7 @@ public final class Agent: @unchecked Sendable {
             if let blocked { problem = blocked } else { problem = try await perform(a, frame: actFrame, normalized: norm) }
             if let err = problem {
                 failed.append("action \(i + 1) \(Self.compactJSON(a, fallback: "")): \(err)")
-                calm = [Self.asking, "things are called \"", "didn't appear within"].contains { err.contains($0) }   // it says exactly what's in the way
+                calm = [Self.asking, "things are called \""].contains { err.contains($0) }   // it says exactly what's in the way; a guess that isn't there needs a look
                 // The rest counted on this one: "open Find My" failed, and the cmd+q after it quit Claude.
                 if i < review.actions.count - 1 { feedback.append("The actions after the failed one were NOT run.") }
                 break
