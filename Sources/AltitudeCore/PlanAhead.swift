@@ -174,6 +174,7 @@ extension Agent {
                    UIElements.isReachable(e) {
                     emitAction(String(format: "next %@ %@ (found in %.2fs)", e.role, String(e.label.prefix(30)), Date().timeIntervalSince(start)))
                     if let pid = InputDriver.appInFront()?.processIdentifier, UIElements.pressMenuItem(e, app: pid) { return nil }
+                    plainText = e.role == "text" ? Set(now.map(\.label)) : nil
                     await input.click(UIElements.clickPoint(e))
                     return nil
                 }
@@ -194,6 +195,18 @@ extension Agent {
             try await Task.sleep(nanoseconds: 60_000_000)
         }
         return several > 0 ? "\(several) things are called \"\(label)\": press the right one" : "\"\(label)\" didn't appear within \(max(1, Int(Date().timeIntervalSince(start)))) s"
+    }
+
+    /// Clicking plain words often does nothing ("Battery Health" beside its button), while the window may still be moving from the click before:
+    /// it counts once the window says something else.
+    func saysSomethingElse(than before: Set<String>, frame: Frame) async -> Bool {
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 1.2 {
+            let now = Set(await look(frame).elements.map(\.label))
+            if now.symmetricDifference(before).count > 1 { return true }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        return false
     }
 
     /// Whether a later step's button is on screen while this one's isn't, for half a second.

@@ -72,6 +72,7 @@ public final class Agent: @unchecked Sendable {
     var knownElements: Set<String> = []      // what was on screen before the last {"next"}, to tell what just appeared
     private var told: [String] = []          // recent answers spoken to the user, kept across tasks (an EID read out early on)
     private var findings: [String] = []      // facts the model read this task ("found"), shown back every step
+    var plainText: Set<String>?              // the last click was on plain words: what the window said before it
     private var switchedScreen = false       // set by a {"screen"} action that really changed screens
     private var escalate = false             // stuck: the next step uses the stronger model (Claude Code: Sonnet)
     private var recentNotes: [String] = []
@@ -543,7 +544,7 @@ public final class Agent: @unchecked Sendable {
         if !sayText.isEmpty && !sayLater && !(verifying && (obj["done"] as? Bool) == true) { say(sayText) }
 
         var failed: [String] = [], skipped = false
-        switchedScreen = false
+        switchedScreen = false; plainText = nil
         knownElements = Set(elements.map(PlanAhead.key))
         var address: String?, before: [UInt8]?
         // A wait at the end isn't slept through: it's the longest to wait for something to change (see `Settle`).
@@ -658,7 +659,7 @@ public final class Agent: @unchecked Sendable {
         // "Opened it" after a click that did nothing: a click counts once something on screen has changed.
         var still = false
         if sayLater, failed.isEmpty, !skipped, hold == nil, scriptedModel == nil, !settings.dryRun, let last = review.actions.last, last["press"] != nil || last["click"] != nil || last["double"] != nil || last["next"] != nil, let before {
-            still = !(try await Self.reacted(display: frame.displayID, before: before, address: address))
+            if let said = plainText { still = await !saysSomethingElse(than: said, frame: frame) } else { still = !(try await Self.reacted(display: frame.displayID, before: before, address: address)) }
         }
         if !failed.isEmpty { escalate = true } else if sayLater, !sayText.isEmpty, !verifying, !skipped, !still { say(sayText) }
         if !failed.isEmpty { emit(.action("failed: " + failed.joined(separator: "; "))); feedback.append("These actions failed: " + failed.joined(separator: "; ") + ". Look at the screenshot and adjust.") }
@@ -1384,6 +1385,7 @@ public final class Agent: @unchecked Sendable {
             if !UIElements.isReachable(e) { return "element \(n) (\(e.label.prefix(30))) is hidden right now (covered, or in a collapsed sidebar or menu): nothing was clicked. Reveal it first, or use a keyboard shortcut" }
             describe("press \(n) \(e.role) \(e.label.prefix(30))")
             if let pid = InputDriver.appInFront()?.processIdentifier, UIElements.pressMenuItem(e, app: pid) { return nil }
+            plainText = e.role == "text" ? Set(elements.map(\.label)) : nil
             await input.click(UIElements.clickPoint(e))
         }
         else if Self.readsScreen(a["read"]) {

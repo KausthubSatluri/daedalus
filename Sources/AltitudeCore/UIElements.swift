@@ -289,9 +289,10 @@ public enum UIElements {
         let cannot = "this field doesn't allow exact selection: zoom in, or use arrows with shift"
         guard let v = AXValueCreate(.cfRange, &range), AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, v) == .success else { return cannot }
         let wanted = text.substring(with: found[n - 1])
-        for _ in 0..<8 {
+        for i in 1...10 {
             try? await Task.sleep(nanoseconds: 60_000_000)
             if attr(field, kAXSelectedTextAttribute) as? String == wanted { return nil }
+            if i % 3 == 0 { AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, v) }   // a click just before it can land after it
         }
         return cannot
     }
