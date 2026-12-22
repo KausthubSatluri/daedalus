@@ -10,7 +10,7 @@ public enum PlanAhead {
     static let prompt = """
 
         {"menu":["Window","Move & Resize","Right"]} picks an item from the front app's menu bar by its names, without opening it: exact and instant, so always prefer it to clicking through menus. If a name is wrong you get the real ones back.
-        {"next":"Label"} clicks a button, link, field or tab that is NOT on screen yet but will be after your previous action: Daedalus waits for it to appear, then clicks it. Use its exact visible name. {"expect":"words"} waits until a control, text or window title with those words is on screen, without clicking.
+        {"next":"Label"} clicks a button, link, field or tab that is NOT on screen yet but will be after your previous action: Daedalus waits for it to appear, then clicks it. Use its exact visible name; {"next":"Search"} is the search field of the window that just opened. {"expect":"words"} waits until a control, text or window title with those words is on screen, without clicking.
         """
     static let rule = """
         2. Plan ahead: every look at the screen costs the user 2-3 seconds, so when you know the app, send the whole sequence in one reply. Link the parts with "menu", "next" and "expect": each is checked on the real screen, and if one doesn't match, the rest is not run and you get a new screenshot. Example: {"key":"cmd+n"},{"expect":"Untitled"},{"type":"Hello"}. After the screen changes never use "press" numbers or x,y from this screenshot. Stop and look only when you must read something, choose between results, don't know the names, or are about to close, delete, send or pay. With done=true, end on an "expect" if the result could fail.
@@ -55,11 +55,15 @@ public enum PlanAhead {
         guard !want.isEmpty else { return .none }
         var hits = now.filter { norm($0.label) == want }
         if hits.isEmpty, want.count >= 4 { hits = now.filter { norm($0.label).hasPrefix(want) } }
+        // Search fields often have no name: "Search" is the one there is.
+        if hits.isEmpty, ["search", "search field", "search bar", "search box"].contains(want) { hits = now.filter { $0.role == "search" } }
         guard !hits.isEmpty else { return .none }
         let fresh = hits.filter { !known.contains(key($0)) }
         if !fresh.isEmpty { hits = fresh }
         let controls = hits.filter { $0.role != "text" }   // a button and the text inside it
         if !controls.isEmpty { hits = controls }
+        let exact = hits.filter { $0.role != "row" }   // a link and the wide row it stands in: the row's middle is empty
+        if !exact.isEmpty { hits = exact }
         var distinct: [UIElement] = []
         for e in hits where !distinct.contains(where: { $0.frame.insetBy(dx: -3, dy: -3).contains(e.center) || e.frame.insetBy(dx: -3, dy: -3).contains($0.center) }) { distinct.append(e) }
         return distinct.count == 1 ? .one(distinct[0], new: !fresh.isEmpty) : .several(distinct.count)
@@ -126,13 +130,23 @@ public enum PlanAhead {
     }
 }
 
+/// The window has stopped changing and what was waited for isn't there: it isn't coming. Four seconds were spent on every wrong guess.
+struct Stillness {
+    private var last = "", since = Date(), began = Date()
+    mutating func over(_ elements: [UIElement], _ titles: [String], loading: Bool) -> Bool {
+        let now = titles.joined(separator: "|") + elements.filter { $0.role != "menu bar icon" }.map(PlanAhead.key).joined(separator: ";")
+        if now != last || loading || elements.isEmpty { last = now; since = Date() }
+        return Date().timeIntervalSince(since) > 1.3 && Date().timeIntervalSince(began) > 1.8
+    }
+}
+
 extension Agent {
     /// What's on the working screen now, read without the model.
-    private func look(_ frame: Frame) async -> (elements: [UIElement], titles: [String]) {
+    private func look(_ frame: Frame) async -> (elements: [UIElement], titles: [String], loading: Bool) {
         let area = CGDisplayBounds(chosenDisplay ?? frame.displayID)
         return await Task.detached {
-            guard let pid = InputDriver.appShowing(in: area) ?? InputDriver.appInFront()?.processIdentifier else { return ([], []) }
-            return (UIElements.collect(app: pid, area: area, maxCount: 200), PlanAhead.windowTitles(pid))
+            guard let pid = InputDriver.appShowing(in: area) ?? InputDriver.appInFront()?.processIdentifier else { return ([], [], false) }
+            return (UIElements.collect(app: pid, area: area, maxCount: 200), PlanAhead.windowTitles(pid), Settle.isBrowser(pid) && UIElements.pageLoading(app: pid) != false)
         }.value
     }
 
@@ -146,10 +160,12 @@ extension Agent {
     func pressNext(_ label: String, frame: Frame, timeout: Double = 4) async throws -> String? {
         if PlanAhead.mustLookFirst(label) { return "\"\(label)\" has consequences, so it isn't pressed unseen: look at this screenshot, then press it if it's right" }
         let start = Date()
+        var calm = Stillness()
         var last: UIElement?, several = 0, severalSince: Date?
         while Date().timeIntervalSince(start) < timeout {
-            let now = await look(frame).elements
+            let all = await look(frame), now = all.elements
             try Task.checkCancellation()
+            if calm.over(all.elements, all.titles, loading: all.loading) { break }
             switch PlanAhead.pick(label, in: now, known: knownElements) {
             case .one(let e, let new):
                 // Twice in the same place: a menu or sheet still sliding in would be missed. One that was there all along
@@ -168,7 +184,7 @@ extension Agent {
             }
             try await Task.sleep(nanoseconds: 60_000_000)
         }
-        return several > 0 ? "\(several) things are called \"\(label)\": press the right one" : "\"\(label)\" didn't appear within \(Int(timeout)) s"
+        return several > 0 ? "\(several) things are called \"\(label)\": press the right one" : "\"\(label)\" didn't appear within \(max(1, Int(Date().timeIntervalSince(start)))) s"
     }
 
     /// Whether a later step's button is on screen while this one's isn't, for half a second.
@@ -187,9 +203,11 @@ extension Agent {
     /// {"expect":"words"}: waits until they're on screen. Returns why not, or nil.
     func expect(_ words: String, frame: Frame, timeout: Double = 4) async throws -> String? {
         let start = Date()
+        var calm = Stillness()
         while Date().timeIntervalSince(start) < timeout {
             let now = await look(frame)
             try Task.checkCancellation()
+            if calm.over(now.elements, now.titles, loading: now.loading) { break }
             // "Chess" after opening Chess: its window is called after the players, so the app itself counts.
             if let app = InputDriver.appInFront(), PlanAhead.norm(app.localizedName ?? "") == PlanAhead.norm(words), UIElements.attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) != nil {
                 emitAction("expect \"\(words.prefix(30))\" (it's in front)"); return nil
@@ -202,6 +220,6 @@ extension Agent {
             }
             try await Task.sleep(nanoseconds: 60_000_000)
         }
-        return "\"\(words)\" didn't appear within \(Int(timeout)) s"
+        return "\"\(words)\" didn't appear within \(max(1, Int(Date().timeIntervalSince(start)))) s"
     }
 }

@@ -77,6 +77,9 @@ public enum UIElements {
             let k = "\(e.label)|\(Int(e.frame.midX / 8))|\(Int(e.frame.midY / 8))"
             return seen.insert(k).inserted
         }
+        // "More" as a link and as the wide row it stands in: pressing the row clicked its empty middle.
+        let named = Set(out.filter { $0.role == "link" || $0.role == "button" }.map(\.label))
+        out = out.filter { e in e.role != "row" || !named.contains(e.label) || !out.contains { ($0.role == "link" || $0.role == "button") && $0.label == e.label && e.frame.contains($0.center) } }
         // Controls first; plain text fills what's left, up to 40 (a long page's paragraphs would crowd them out).
         let controls = out.filter { $0.role != "text" }.prefix(maxCount)
         let texts = out.filter { $0.role == "text" }.prefix(min(40, max(0, maxCount + 30 - controls.count)))
