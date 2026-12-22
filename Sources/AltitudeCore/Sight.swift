@@ -5,11 +5,19 @@ import ApplicationServices
 /// text (controls with their places, and its words) adds nothing measurable. So a step sees the window as text first, and the model asks for the picture
 /// when the words don't settle it ("the red one", a map, an app that tells macOS nothing).
 public struct Sight: Sendable {
+    /// What a request being prepared was shown, known before its reply is.
+    final class Box: @unchecked Sendable {
+        private let lock = NSLock(); private var s: Sight?
+        var sight: Sight? { get { lock.withLock { s } } set { lock.withLock { s = newValue } } }
+    }
+
     var frame: Frame
     var elements: [UIElement]
     var words = ""            // everything readable in the front window, visible part
     var pid: pid_t = 0
     var title = ""            // of the front window
+    var mission = false       // Mission Control is open: windows and apps by name are all there is to read
+    var small: [UInt8]?       // the screen at that moment, to compare with
     var picture: Bool { !frame.jpeg.isEmpty }
 
     /// `ALTITUDE_WORDS=0`: always the picture, as before, for comparing the two with one build.
@@ -18,13 +26,14 @@ public struct Sight: Sendable {
     /// Requests about how something looks, or where things are drawn: the picture at once instead of after a round in words.
     public static func wantsPicture(_ request: String) -> Bool {
         let visual: Set<String> = ["color", "colour", "colors", "red", "blue", "green", "yellow", "orange", "purple", "black", "white", "gray", "grey", "pink", "picture", "pictures", "image", "images", "photo", "photos", "icon", "icons", "logo",
-            "drawing", "draw", "circle", "arrow", "highlight", "highlighted", "video", "game", "chess", "board", "map", "chart", "graph", "diagram", "figure", "meme", "looks", "wearing", "dark", "bright", "big", "bigger", "small", "smaller", "blurry", "drag", "crop", "slide", "slides", "dock"]
+            "drawing", "draw", "circle", "arrow", "highlight", "highlighted", "video", "game", "chess", "chart", "graph", "diagram", "figure", "meme", "looks", "wearing", "blurry", "drag", "crop", "dock"]
         let w = Set(request.lowercased().split { !$0.isLetter }.map(String.init))
         return !visual.isDisjoint(with: w) || request.lowercased().contains("look like") || request.lowercased().contains("looks like")
     }
 
     /// Whether the text says enough about this window to begin with. An app that shows macOS a few buttons and nothing else needs the picture.
     var tells: Bool {
+        if mission { return true }
         let own = elements.filter { $0.role != "menu bar icon" && !["close", "minimize", "zoom", "full screen"].contains($0.label.lowercased()) && $0.label != title }
         return own.count >= 5 || words.count >= 200 || own.contains { ["text area", "field"].contains($0.role) && $0.label.contains("\"") }
     }
@@ -37,6 +46,7 @@ public struct Sight: Sendable {
 
     /// The front window as text. Two reads: the controls that can be pressed by number, and the words in reading order.
     static func read(pid: pid_t?, display: CGDirectDisplayID, width: Int) async -> Sight {
+        if SystemControls.missionControlOpen == true { return Sight(frame: blank(display: display, width: width), elements: [], title: "Mission Control", mission: true) }
         let area = CGDisplayBounds(display)
         let list = Task.detached { UIElements.collect(app: pid, area: area, maxCount: 110) }
         let words = Task.detached { () -> (String, String) in
@@ -48,6 +58,26 @@ public struct Sight: Sendable {
         s.elements = (await Agent.within(0.6) { await list.value } ?? []).filter { area.contains($0.center) }
         (s.title, s.words) = await Agent.within(0.3) { await words.value } ?? ("", "")
         return s
+    }
+
+    /// The same with a screenshot instead of the words.
+    static func shoot(pid: pid_t?, display: CGDirectDisplayID, width: Int) async -> Sight? {
+        let area = CGDisplayBounds(display), mission = SystemControls.missionControlOpen == true
+        let list = Task.detached { mission ? [] : UIElements.collect(app: pid, area: area) }
+        guard let f = try? await Screen.capture(maxWidth: width, display: display) else { return nil }
+        let small = try? await Screen.small(display: display)
+        let e = (await Agent.within(0.5) { await list.value } ?? []).filter { area.contains($0.center) }
+        return Sight(frame: f, elements: e, pid: pid ?? 0, title: front().title, mission: mission, small: small)
+    }
+
+    /// Whether what's in front is still what this was taken of: the same window, and for a picture much the same screen.
+    func holds() async -> Bool {
+        if mission { return SystemControls.missionControlOpen == true }
+        let now = Self.front()
+        guard SystemControls.missionControlOpen != true, now.pid == pid, now.title == title else { return false }
+        guard picture else { return true }
+        guard let a = small, let b = try? await Screen.small(display: frame.displayID) else { return false }
+        return Settle.changed(a, b) < 2
     }
 
     func same(_ o: Sight) -> Bool { pid == o.pid && title == o.title && words == o.words && elements.map(PlanAhead.key) == o.elements.map(PlanAhead.key) }

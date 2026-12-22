@@ -73,7 +73,26 @@ public struct StreamingActionParser {
     /// Parses the final reply leniently: the first {...} object in the text (models sometimes add prose or fences).
     public static func parseReply(_ text: String) -> [String: Any]? {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
+        if let whole = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any] { return whole }
+        // One reply in two objects, {"actions":[...],"say":".."} {"done":true}: asking again cost a whole round.
+        var merged: [String: Any] = [:], depth = 0, inString = false, escaped = false, from = start
+        for i in text[start...end].indices {
+            let c = text[i]
+            if inString { if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }; continue }
+            switch c {
+            case "\"": inString = true
+            case "{": if depth == 0 { from = i }; depth += 1
+            case "}":
+                depth -= 1
+                if depth == 0 {
+                    guard let o = try? JSONSerialization.jsonObject(with: Data(text[from...i].utf8)) as? [String: Any] else { return nil }
+                    merged.merge(o) { a, b in if let x = a as? [Any], let y = b as? [Any] { return x + y }; return b }
+                }
+                if depth < 0 { return nil }
+            default: break
+            }
+        }
+        return depth == 0 && merged["actions"] != nil ? merged : nil
     }
 }
 
