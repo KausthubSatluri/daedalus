@@ -80,6 +80,7 @@ public final class Agent: @unchecked Sendable {
     private var trace: [(app: String, step: String)] = []   // this task's actions by name, for `Routes`
     private var screenRead = false           // `pages` holds the words of the window as it is now
     private var prepared: (key: String, began: Date, task: Task<(String, Usage), Error>)?   // the first plan, asked for before you finished speaking
+    private var lastAsked: (text: String, at: Date)?   // the request before this one
     private var cameByRoute = false, failedOnce = false
     private var looks = 0, taskStart = Date()
     private var pages = ""                   // what {"read"} brought back, for the next step only
@@ -188,10 +189,18 @@ public final class Agent: @unchecked Sendable {
         defer { emit(.working(false)) }
         var pending = takeInbox()
         var steps = 0, failures = 0
+        if let g = goal.last { lastAsked = (g, Date()) }
         goal = []; pages = ""; trace = []; looks = 0; cameByRoute = false; failedOnce = false; taskStart = Date(); actedSteps = 0; verifying = false; verified = false; newTask = true; progress = []; findings = []; recent = []; recentNotes = []; escalate = false; input.clickPid = nil
         plan = ""; feedback = []; badReplies = 0; idleSteps = 0; lastSay = ""
         // Simple commands skip the screenshot and the model.
-        while pending.count == 1, !settings.dryRun, let qs = QuickCommand.parseAll(pending[0]) {
+        // A request with a note on other ways it was heard goes to the model, except when it only asks for a fact.
+        func simple(_ s: String) -> [QuickCommand]? {
+            if let q = QuickCommand.parseAll(s) { return q }
+            let p = Routes.plain(s)
+            guard p != s, let q = QuickCommand.parseAll(p), q.allSatisfy({ if case .system(.fact) = $0 { return true } else { return false } }) else { return nil }
+            return q
+        }
+        while pending.count == 1, !settings.dryRun, let qs = simple(pending[0]) {
             let t0 = Date()
             var did: [String] = []
             for (i, q) in qs.enumerated() {
@@ -590,7 +599,7 @@ public final class Agent: @unchecked Sendable {
                 emitAction("\(here) skipped: already there"); continue
             }
             if !settings.dryRun, a["drag"] != nil || a["double"] != nil || a["click"] != nil && (pressed(a, elements: elements, frame: actFrame, normalized: norm).map { !UIElements.isReachable($0) } ?? true) { unsure = true }
-            let blocked = Self.unasked(a, label: pressed(a, elements: elements, frame: actFrame, normalized: norm)?.label ?? a["next"] as? String, goal: goal)
+            let blocked = Self.unasked(a, label: pressed(a, elements: elements, frame: actFrame, normalized: norm)?.label ?? a["next"] as? String, goal: Self.withLast(goal, last: lastAsked))
             let problem: String?
             if let blocked { problem = blocked } else { problem = try await perform(a, frame: actFrame, normalized: norm) }
             if let err = problem {
@@ -691,8 +700,8 @@ public final class Agent: @unchecked Sendable {
             }
             // A known way that needed more looks than it should is learnt anew next time.
             if cameByRoute, looks > 2, goal.count == 1, let old = Routes.same(goal[0], in: Routes.all()) { Routes.forget(old) }
-            if let way, Routes.lasting(way) {
-                var r = Route(asked: String(goal[0].prefix(200)), steps: way, looks: looks, seconds: Date().timeIntervalSince(taskStart)); r.say = line
+            if let way, Routes.lasting(way), Routes.keeps(goal[0], way) {
+                var r = Route(asked: String(Routes.plain(goal[0]).prefix(200)), steps: way, looks: looks, seconds: Date().timeIntervalSince(taskStart)); r.say = line
                 Routes.learn(r)
                 emit(.step("route kept: " + way.joined(separator: ",")))
             }
@@ -763,6 +772,13 @@ public final class Agent: @unchecked Sendable {
     static let quitWords = ["quit", "clos", "exit", "kill", "shut", "end", "restart", "relaunch", "reopen", "leave", "clear", "clean", "get rid", "dismiss", "remove", "stop", "update", "install", "done with", "turn off", "cancel"]
     static let sendWords = ["send", "sent", "submit", "post", "reply", "respond", "text", "tell", "message", "email", "mail", "ask", "say", "answer", "write", "chat", "let ", "comment", "prompt",
         "yes", "yeah", "yep", "sure", "perfect", "alright", "right", "correct", "fine", "nice", "cool", "approve", "now", "ok", "okay", "go ahead", "do it", "good", "great", "looks", "please", "continue", "next", "done", "enter", "confirm", "that one", "share", "forward", "invite", "press", "click", "button"]
+
+    /// "And Dictionary" after "Close Numbers", "Yes, delete it" after a question: what was asked just before counts too.
+    public static func withLast(_ goal: [String], last: (text: String, at: Date)?, now: Date = Date()) -> [String] {
+        guard let last, now.timeIntervalSince(last.at) < 60, let w = Routes.plain(goal.first ?? "").lowercased().split(whereSeparator: { !$0.isLetter }).first,
+              ["and", "also", "yes", "yeah", "yep", "sure", "okay", "ok", "plus", "no"].contains(w) else { return goal }
+        return [last.text] + goal
+    }
 
     /// Misheard words must not quit an app or send a draft: "Goes then" (go to Zen) quit Zen, "Okenzen" (open Zen) sent a message.
     /// Only for short requests, where one wrong word is the whole request. Returns what to tell the model, or nil when it's fine.

@@ -297,6 +297,28 @@ public final class SystemControls: @unchecked Sendable {
 
     // MARK: Facts
 
+    /// "Gemini Models<tab>Weekly Limit Remaining<tab>33%<tab>2026-12-25T16:50:39Z" lines, said.
+    nonisolated public static func usageWords(_ raw: String, now: Date = Date(), zone: TimeZone = .current) -> String? {
+        var groups: [(name: String, parts: [String])] = []
+        let iso = ISO8601DateFormatter()
+        for line in raw.split(separator: "\n") {
+            let c = line.split(separator: "\t", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard c.count >= 3, c[2].hasSuffix("%") else { continue }
+            let name = c[0].replacingOccurrences(of: " Models", with: "").replacingOccurrences(of: " models", with: "")
+            let which = c[1].lowercased().contains("week") ? "weekly" : "five-hour"
+            var s = "\(c[2]) of the \(which) limit left"
+            if c.count > 3, let d = iso.date(from: c[3]), d > now, c[2] != "100%" {
+                let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.timeZone = zone
+                f.dateFormat = d.timeIntervalSince(now) < 86400 ? "h:mm a" : "EEEE 'at' h a"
+                s += " (resets \(d.timeIntervalSince(now) < 86400 ? "at " : "")\(f.string(from: d)))"
+            }
+            if let i = groups.firstIndex(where: { $0.name == name }) { groups[i].parts.append(s) } else { groups.append((name, [s])) }
+        }
+        guard !groups.isEmpty else { return nil }
+        // The five-hour one first: it's what runs out while working.
+        return groups.map { g in "\(g.name): " + g.parts.sorted { a, _ in a.contains("five-hour") }.joined(separator: ", ") + "." }.joined(separator: " ")
+    }
+
     private func fact(_ f: SystemCommand.Fact) async -> String? {
         let d = DateFormatter(); d.locale = Locale(identifier: "en_US")
         switch f {
@@ -311,6 +333,11 @@ public final class SystemControls: @unchecked Sendable {
                 return "Battery is at \(pct)%\(more)."
             }
             return "I can't see a battery."
+        case .usageHere where InputDriver.appInFront()?.localizedName != "Antigravity": return nil   // whose usage? the model looks
+        case .usage, .usageHere, .usageOpen:
+            if f == .usageOpen, let u = QuickCommand.findApp("antigravity") { let c = NSWorkspace.OpenConfiguration(); c.activates = true; NSWorkspace.shared.openApplication(at: u, configuration: c, completionHandler: nil) }
+            // Its own command: always current. The page in its settings keeps showing old numbers until it's refreshed.
+            return await Task.detached { CLIModel.binary(.antigravity).flatMap { CLIModel.output($0, ["usage"], timeout: 10) }.flatMap { SystemControls.usageWords($0) } }.value
         case .batteryHealth:
             let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery")); defer { IOObjectRelease(svc) }
             func n(_ k: String) -> Int? { (IORegistryEntryCreateCFProperty(svc, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue }

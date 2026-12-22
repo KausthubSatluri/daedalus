@@ -17,6 +17,18 @@ public enum CLIModel {
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ":")
     }()
 
+    /// What a command prints, or nil if it fails or takes too long.
+    static func output(_ bin: String, _ args: [String], timeout: Double) -> String? {
+        let p = Process(), o = Pipe()
+        p.executableURL = URL(fileURLWithPath: bin); p.arguments = args; p.standardOutput = o; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        var env = ProcessInfo.processInfo.environment; env["PATH"] = shellPath; p.environment = env
+        guard (try? p.run()) != nil else { return nil }
+        let end = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: end)
+        let d = o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); end.cancel()
+        return p.terminationStatus == 0 ? String(decoding: d, as: UTF8.self) : nil
+    }
+
     public static func binary(_ kind: ProviderKind) -> String? {
         let name: String
         switch kind {

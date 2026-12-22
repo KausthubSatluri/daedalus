@@ -1386,6 +1386,21 @@ do {
         check((Agent.unasked(["quit": "Zen"], label: nil, goal: [say]) == nil) == quit, "misheard: \"\(say)\" \(quit ? "may" : "must not") quit")
         check((Agent.unasked(["press": 3], label: "Send message", goal: [say]) == nil) == send, "misheard: \"\(say)\" \(send ? "may" : "must not") send")
     }
+    let ago = { (s: Double) in Date().addingTimeInterval(-s) }
+    for (say, before, secs, ok) in [("And dictionary.", "Close numbers.", 3.0, true), ("Yes, delete it.", "Closed calendar and uh text edit.", 20, true), ("Goes then.", "Close Safari.", 3, false), ("And dictionary.", "Close numbers.", 300, false), ("And dictionary.", "Open numbers.", 3, false)] {
+        check((Agent.unasked(["quit": "X"], label: nil, goal: Agent.withLast([say], last: (before, ago(secs)))) == nil) == ok, "misheard: \"\(say)\" after \"\(before)\" \(ok ? "may" : "must not") quit")
+    }
+    let noted = "Check my anti-gravity usage. [speech note: also heard as \"Check my anti-gravity user.\"]"
+    check(Routes.same(noted, in: [Route(asked: "Open Antigravity and check my usage.", steps: ["a"], looks: 4, seconds: 13)]) != nil, "route: found for a spoken request with a speech note")
+    check(!Routes.keeps("Uh delete it.", ["{\"open\":\"Numbers\"}", "{\"next\":\"Delete\"}"]) && !Routes.keeps("Remove my old draft notes", ["{\"next\":\"Delete\"}"]) && Routes.keeps("Check Antigravity usage", ["{\"next\":\"Settings\"}"]), "route: nothing that deletes is kept")
+    for (say, f) in [("Check my anti-gravity usage.", SystemCommand.Fact.usage), ("Can you check my Antigravity usage?", .usage), ("What are my usage limits on anti-gravity", .usage), ("In anti-gravity, can you check how much usage I have left?", .usage), ("How much usage do I have left on Antigravity", .usage),
+                     ("Open anti gravity and check my usage.", .usageOpen), ("Go back to anti-gravity and check my usage.", .usageOpen), ("Check my usage.", .usageHere), ("Can you check my usage?", .usageHere), ("Check how much usage I have left.", .usageHere)] {
+        let got = C.parse(say); check(got == .fact(f), "usage: \"\(say)\" (\(got.map { "\($0)" } ?? "nil"))")
+    }
+    for say in ["Can you check my Claude usage and see how much I have left?", "What are my usage statistics for Claude and Antigravity looking like?", "Check my OpenRouter usage", "How long until I burn my usage in Antigravity"] { let got = C.parse(say); check(got == nil, "usage: \"\(say)\" goes to the model (\(got.map { "\($0)" } ?? ""))") }
+    let raw9 = "Gemini Models\tWeekly Limit Remaining\t33%\t2026-12-25T16:50:39Z\nGemini Models\tFive Hour Limit Remaining\t95%\t2026-12-22T09:05:08Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"
+    let said9 = SystemControls.usageWords(raw9, now: ISO8601DateFormatter().date(from: "2026-12-22T04:30:00Z")!, zone: TimeZone(identifier: "America/New_York")!)
+    check(said9 == "Gemini: 95% of the five-hour limit left (resets at 4:05 AM), 33% of the weekly limit left (resets Friday at 11 AM). Claude and GPT: 100% of the five-hour limit left.", "usage: said plainly (\(said9 ?? "nil"))")
     check(Agent.unasked(["press": 3], label: "Sender: Alex", goal: ["Okenzen"]) == nil, "misheard: only a send button counts")
     check(Agent.unasked(["quit": "Zen"], label: nil, goal: ["Install the update I downloaded, then bring everything back to how it was before"]) == nil, "misheard: long requests are left to the model")
     let eiffel = URL(string: "https://en.wikipedia.org/wiki/Eiffel_Tower")!

@@ -9,7 +9,7 @@ public enum SystemCommand: Equatable, Sendable {
     public enum Switch: String, Sendable { case dark, nightShift, trueTone, bluetooth, wifi, focus }
     public enum Media: Int, Sendable { case play = 0, pause = 1, next = 4, previous = 5 }
     public enum Place: String, Sendable { case left, right, top, bottom, full, center }
-    public enum Fact: String, Sendable { case battery, batteryHealth, time, date, wifi, storage, song, output }
+    public enum Fact: String, Sendable { case battery, batteryHealth, usage, usageHere, usageOpen, time, date, wifi, storage, song, output }
 
     case level(Level, Change)
     case mute(Bool)
@@ -89,7 +89,12 @@ public enum SystemCommand: Equatable, Sendable {
         return plain(t) ?? media(t) ?? switches(t) ?? level(t) ?? timer(t) ?? window(t) ?? tools(t) ?? math(t) ?? convert(t)
     }
 
+    private static let agy = "anti[- ]?gravity(?:'s)?", limits = "(?:current )?(?:usage|quota)(?: limits?| statistics| stats)?(?: left)?"
     static let facts: [(String, Fact)] = [
+        // Antigravity's limits. "Check my usage" alone means its only while it's in front.
+        ("(?:open|go to|go back to|switch to|back to) \(agy) and (?:then )?(?:check|show me|tell me|see) (?:my \(limits)|how much usage i have(?: left)?)", .usageOpen),
+        ("(?:in \(agy),? )?(?:(?:check|show me|tell me|see|what's|what is|what are|how's|how is) )?(?:my |the )?\(agy) \(limits)(?: looking| looking like)?|(?:check|what's|what is|what are|how's|how are) my \(limits) (?:on|in|for|with) \(agy)|how much (?:\(agy) usage|usage) do i have(?: left)? (?:on|in|for|with) \(agy)|how much \(agy) usage do i have(?: left)?|in \(agy),? (?:can you )?check (?:my \(limits)|how much usage i have(?: left)?)", .usage),
+        ("(?:check|what's|what is|how's) my \(limits)|(?:check )?how much usage (?:do i have|i have)(?: left)?", .usageHere),
         (#"(?:(?:what's|what is|what are|how's|how is|check|show me|tell me) )?(?:my |the )?(?:mac's |laptop's |macbook's )?battery(?:'s)? (?:health|condition|cycles?|cycle count|maximum capacity|max capacity)(?: and (?:health|condition|cycle count|cycles|maximum capacity|max capacity))?|how many (?:battery )?cycles (?:does|has|is) my battery (?:have|had|at|on)|how healthy is my battery"#, .batteryHealth),
         (#"battery|(?:what's|what is|how's|how is|check) (?:my |the )?battery(?: life| level| percentage| at)*|how much battery(?: life)?(?: do i have| is)?(?: left)?|what battery (?:am i at|percentage am i at)"#, .battery),
         (#"(?:what time is it|what's the time|what is the time|tell me the time|time)(?: right)?"#, .time),

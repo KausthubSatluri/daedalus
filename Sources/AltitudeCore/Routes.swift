@@ -17,8 +17,19 @@ public enum Routes {
 
     static let common: Set<String> = ["the", "and", "for", "with", "can", "you", "please", "could", "that", "this", "what", "how", "much", "many", "have", "has", "are", "was", "its", "from", "into", "out", "see",
         "open", "check", "show", "tell", "get", "look", "find", "now", "right", "okay", "uh", "um", "is", "my", "me", "i", "do", "to", "in", "on", "of", "a", "an", "it", "up", "left", "there", "go", "app"]
+    /// Your words without the note on other ways they were heard: with it, a spoken request never was "the same" as before.
+    public static func plain(_ s: String) -> String { s.replacingOccurrences(of: #"\s*\[speech note:[^\]]*\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+
+    /// Whether a way may be kept for this request: it says enough to be told apart, and nothing in the way deletes, sends or buys.
+    public static func keeps(_ asked: String, _ steps: [String]) -> Bool {
+        words(asked).count >= 2 && !steps.contains { s in
+            guard let o = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] else { return true }
+            return ((o["next"] as? String) ?? (o["menu"] as? [String])?.last).map(PlanAhead.mustLookFirst) == true
+        }
+    }
+
     static func words(_ s: String) -> Set<String> {
-        Set(s.lowercased().replacingOccurrences(of: "-", with: "").split { !$0.isLetter && !$0.isNumber }.map { w in
+        Set(plain(s).lowercased().replacingOccurrences(of: "-", with: "").split { !$0.isLetter && !$0.isNumber }.map { w in
             var w = String(w); if w.count > 4, w.hasSuffix("s") { w.removeLast() }; return w }.filter { $0.count > 1 && !common.contains($0) })
     }
 
@@ -34,7 +45,7 @@ public enum Routes {
         let want = words(request); guard want.count >= 2 else { return nil }
         return routes.last { words($0.asked) == want && numbers($0.asked) == numbers(request) }
     }
-    private static func numbers(_ s: String) -> [String] { s.split { !$0.isNumber }.map(String.init) }
+    private static func numbers(_ s: String) -> [String] { plain(s).split { !$0.isNumber }.map(String.init) }
 
     public static func forget(_ r: Route, file: URL = Routes.file) {
         lock.withLock {
