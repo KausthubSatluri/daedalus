@@ -165,6 +165,7 @@ public final class ControlServer: @unchecked Sendable {
         case "set": return await set(r)
         case "act": return await act(r)
         case "menu": return await menu(r)
+        case "pilot": return await pilot(r)
         case "wait": return await waitFor(r)
         case "shot": return await shot(r)
         case "task": return await task(r)
@@ -176,6 +177,14 @@ public final class ControlServer: @unchecked Sendable {
             return .ok(d)
         default: return .no("unknown request \"\(r.s("do") ?? "")\"")
         }
+    }
+
+    /// Runs a `Pilot` program on the window in front, without the model: for trying one out.
+    private func pilot(_ r: Request) async -> Reply {
+        guard let code = r.s("code") else { return .no("pilot needs a program") }
+        let got = await Pilot.fly(code, seconds: r.n("seconds") ?? 30, input: InputDriver())
+        if let to = r.s("to"), let s = got.strip { try? s.write(to: URL(fileURLWithPath: to)) }
+        return .ok(got.report, ["end": got.end, "why": got.why, "fps": got.fps])
     }
 
     private func state() async -> Reply {

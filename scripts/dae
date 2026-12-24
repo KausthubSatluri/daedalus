@@ -19,6 +19,7 @@ Wait and watch:
   dae watch [APP] [--kinds app,window,notification,clipboard,file,task] [--until WORDS] [--timeout 3600] [--folder DIR]
 Hand over a whole task to Daedalus's own model (costs its quota):
   dae task "Open Calculator and work out 12 times 9" [--timeout 120]    dae answer yes|no    dae stop
+Run a program on every frame of the window in front (games; docs/realtime.md):  dae pilot FILE.js [--timeout 30] [--to STRIP.jpg]
 Several in one go (stops at the first failure):  dae batch '[{"do":"menu","app":"Notes","path":["File","New Note"]}, ...]'
 --sure is needed for anything that may send, buy or delete. --quiet skips the report of changes. --back returns to the app that was in front. --json prints the raw reply.
 Exit code: 0 done, 1 failed, 2 Daedalus isn't reachable, 3 timed out, 4 needs --sure."""
@@ -74,6 +75,7 @@ def request(cmd, o, rest):
     elif cmd == "act": need(1, "act JSON [APP]"); o["action"] = json.loads(rest[0]); app(1)
     elif cmd == "menu": need(3, "menu APP MENU ITEM..."); o.update(app=rest[0], path=rest[1:])
     elif cmd in ("task", "system"): need(1, cmd + ' "WORDS"'); o["text"] = " ".join(rest)
+    elif cmd == "pilot": need(1, "pilot FILE.js"); o["code"] = open(rest[0]).read(); o["seconds"] = o.pop("timeout", 30)
     elif cmd == "answer": need(1, "answer yes|no"); o["yes"] = rest[0] == "yes"
     elif cmd == "batch": need(1, "batch JSON"); o["steps"] = json.loads(rest[0] if rest[0] != "-" else sys.stdin.read())
     else: sys.exit(f"unknown command {cmd}; see dae --help")

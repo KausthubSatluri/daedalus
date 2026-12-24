@@ -210,6 +210,19 @@ public final class InputDriver: @unchecked Sendable {
         }
     }
 
+    /// For `Pilot`: one key going down or up, and the mouse, at once.
+    func rawKey(_ code: CGKeyCode, _ flags: CGEventFlags, down: Bool) {
+        guard !dryRun, let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return }
+        e.flags = flags; postKey(e)
+    }
+    func rawMouse(_ type: CGEventType, _ p: CGPoint) { post(type, p, .left, clickState: type == .mouseMoved ? 0 : 1); agentPoint = p }
+    /// Whether this app's keyboard is in a text field, where a game's keys would be typed.
+    static func typing(in pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.1)
+        guard let f = UIElements.attr(app, kAXFocusedUIElementAttribute), let r = UIElements.attr(f as! AXUIElement, kAXRoleAttribute) as? String else { return false }
+        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(r)
+    }
+
     /// Holds a key (or combo) down, for games: "w" for 1.5 s.
     public func hold(_ combo: String, seconds: Double) async { await hold([combo], seconds: seconds) }
 
