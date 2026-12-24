@@ -66,15 +66,16 @@ extension Pilot {
           lean(e,{neg:"left",pos:"right",full:120,ahead:0.4}) call it on EVERY frame: turns two keys into a smooth wheel or stick. e<0 presses neg, e>0 pos, the further off the longer (all the time from |e|=full). ahead: seconds it looks ahead, more = less weaving.
     MOUSE await click(x,y)  aim(x,y) moves it  press(x,y) release(x,y)
     SEE   color(x,y) middle color of a small patch; color(x0,y0,x1,y1) of a box
-          find([r,g,b],{tol:40,in:[x0,y0,x1,y1],min:6,shade:false}) areas of that color, largest first: [{x,y,w,h,n}] (x,y the middle, n its pixels; the screen is 900 px wide)
+          find([r,g,b],{tol:40,in:[x0,y0,x1,y1],min:6,shade:false}) areas of that color, largest first: [{x,y,w,h,n}] (x,y the middle, n its pixels, of the 900 the area is wide)
           row(y,[r,g,b],{tol,from,to,gap,shade}) stretches of that color along the line at height y, longest first: [{a,b,mid,size}]; a list of colors works too. column(x,...) the same down a line.
           Outdoors, or wherever the light changes, always use shade:true: it compares only the mix of red, green and blue, so sun and shadow don't matter (tol:9 with it, one sampled color is enough; grays all count as one color). A wide tol without it takes in trees, soil and walls.
-          area([x0,y0,x1,y1]) once, first thing: the part of the screen the game is in; find and track then ignore everything else
+          await area([x0,y0,x1,y1]) once, first thing: the part of the screen where the game happens. Everything then looks only there, and sharper: up to 3x for a small game. Positions stay those of the whole screen; what's outside it can't be seen any more (text and clicks still work everywhere)
           const p=track("name",[x0,y0,x1,y1]) follows the thing in that box (tight around it) by its colors, on every frame: p.x p.y p.vx p.vy (per second) p.seen. It stays followed after the program ends: a later program says track("name") without a box, and you're told where each one is and how it moved. Give a box again only when it's a different thing or got lost
           await bring(p,{x:640,neg:"a",pos:"d",tol:8,s:6,press:[[430,"w",0.2],[520,"w"]]}) moves a followed thing to x with two keys, and presses other keys as it passes those places (a jump at x 430, another at 520). true once it stands still there, false when it got stuck, lost or ran out of time. A jump is one bring: x is the place to land, press the jump key at the take-off (from where it stands: its own x). Never time a move with sleep: it starts from a slightly different place each time. Two at once: await Promise.all([bring(...),bring(...)])
           await scroll(x,y,points) turns the wheel there (points<0 down or out, >0 up or in)
           await text(x0,y0,x1,y1) the words or numbers shown there (score, speed)   change(x0,y0,x1,y1) % of that box that differs since the last call with the same box
           Prefer numbers the screen shows (speed, score) to guessing from the picture: read them in their own loop beside the main one: (async()=>{while(true){v=parseFloat(await text(...));await sleep(0.1)}})()
+    TUNE  const k=tune({lead:40,drop:12}) for the few numbers you can only guess (distances, delays, gains): use k.lead, k.drop in the loop. Call life(score) at the end of every try (the points, or the seconds survived), then restart the game in the program: the Mac itself tries other values from life to life and keeps the best. So where a try is short and restarting is easy, play many lives in one program instead of ending it at the first game over
     AGAIN fresh() call it right after you restarted the level or game: what your earlier programs did no longer counts
           await part(n) runs your program number n from this session again, up to its look(): after a restart, take the parts that worked and go on from there
     END   log("...") short notes for yourself, at most 2 a second   look("why") stops and shows you the screen again   done("result") the goal is reached
@@ -84,12 +85,15 @@ extension Pilot {
 
     What makes such programs work:
     - Something that moves on its own needs a speed you hold, not a key you keep down: read the speed if it's shown, press the gas only below the speed you want and slow down as the correction needed grows, but never to a standstill. Slow and on the road goes further than fast and off it.
+    - Things that come at you: decide by time, not distance. Measure their speed over the frames (dx/dt, smoothed) and act when distance/speed drops below a time; that stays right when the game gets faster, a fixed distance doesn't. Too early is as deadly as too late (you come down on it): put that time in tune().
+    - After a game over the restart key is often ignored for about a second: wait, press, and check that things move again before the next try counts.
     - Steer by where you want to be a moment from now (a line further ahead), and start from a known state (the reset key, the start of the level) before sampling colors.
     - Check that you really move (the speed, or change(...) over 1-2 s); if not for 2-3 s, do what gets you free.
     - A long level goes in stages: write the program for as far as you can be sure of from this picture, check each step by where things really are (positions from track, not time), and end with look("where I got to"); you go on from there with a new picture. Follow each character with its own track, move it to a place (hold the key until p.x is there), and jump from a chosen spot.
     - Before a step that can kill, check in the program that everything stands where the step needs it (p.x, p.y), and stop with look if not. Move one character at a time past dangers, and leave the other well away from edges.
     - A step that may miss (a jump whose height or start you can't know) is tried in the program itself, not in one program per try: loop over a few different starts and key times, check after each whether it worked (where it stands now), get back to the start if not, and log which numbers did it.
     - Do as many steps in one program as you can check: every program costs seconds, a step inside one costs nothing. End with look only when you don't know what comes next.
+    - Before look(...) or done(...) leave things safe: brake to a standstill, step off the edge, pause the game if it can be paused. Nobody holds the controls while you think.
     """
 }
 
@@ -99,7 +103,7 @@ extension Agent {
         let place = await Self.place(display), t0 = Date(), provider = settings.active
         struct Try { var code: String, report: String, end: String, places: [String: [Double]] }
         var tries: [Try] = [], first = 0   // `first`: where the run that counts began, after the last restart
-        var strip: Data?
+        var strip: Data?, lives = false
         var better: (code: String, words: String)?   // written while the one before was still playing
         func run(_ code: String, earlier: [String]) async throws -> Pilot.Result {
             emit(.phase(.acting))
@@ -109,11 +113,16 @@ extension Agent {
                 for wait in [8.0, 20, 40, 60, 90, 120, 180, 240] {
                     try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
                     guard !Task.isCancelled, let self, let pilot = box.pilot, let now = await pilot.peek(), let frame = try? await Screen.capture(maxWidth: self.settings.screenshotWidth, display: display) else { return nil }
-                    var m = ChatMessage(.user, "The goal: \(goal)\nThis program is playing RIGHT NOW:\n```js\n\(code)\n```\nSo far: \(Self.ends(now.report, 1200))\nThe first picture is its last two seconds (2x2, oldest first), the second is the screen now. "
-                        + "If it's doing what the goal asks, reply only OK. If it clearly isn't (off course, stuck, following the wrong thing, no progress), say in one line why, then write a better whole program: it takes over at once, from the state the screen is in.", jpeg: frame.jpeg)
+                    var m = ChatMessage(.user, "The goal: \(goal)\nThis program is playing RIGHT NOW:\n```js\n\(code)\n```\nSo far: \(Self.ends(now.report, 1200))\nThe first picture is \(now.lives > 0 ? "the last moments of its latest try, just before that ended" : "its last two seconds") (2x2, oldest first), the second is the screen now. "
+                        + "Judge by the pictures and the score, not by the program's own notes. If it's doing what the goal asks, reply only OK. If it clearly isn't (still on a title or game over screen, off course, stuck, following the wrong thing, no progress, every try ending early in the same way), say in one line why, then write a better whole program: it takes over at once, from the state the screen is in.", jpeg: frame.jpeg)
                     m.before = now.strip
                     var client = ChatClient(provider); client.maxTokens = 6000
-                    guard let (reply, usage) = try? await client.stream([ChatMessage(.system, Pilot.guide), m], onDelta: { _ in }), !Task.isCancelled else { return nil }
+                    let asked = Date()
+                    let reply: String, usage: Usage
+                    do { (reply, usage) = try await client.stream([ChatMessage(.system, Pilot.guide), m]) { _ in } } catch {
+                        if Task.isCancelled { return nil }
+                        self.emit(.step(String(format: "the look while it played failed after %.0fs: %@", Date().timeIntervalSince(asked), error.localizedDescription as CVarArg))); continue
+                    }
                     self.emit(.usage(usage, total: usage.input + usage.output))
                     if let p = Pilot.program(in: reply), await pilot.peek() != nil {
                         self.emit(.step("looked while it played, and steps in: \(p.words.prefix(200))")); pilot.replace(String(p.words.prefix(160))); return (p.code, p.words)
@@ -132,7 +141,7 @@ extension Agent {
         func play(_ code: String) async throws -> Pilot.Result {
             var code = code
             while true {
-                let r = try await run(code, earlier: tries.map(\.code)); strip = r.strip
+                let r = try await run(code, earlier: tries.map(\.code)); strip = r.strip; lives = r.lives > 0
                 if r.fresh { first = tries.count }
                 tries.append(Try(code: code, report: r.report, end: r.end, places: r.places))
                 guard r.end == "replaced", let b = better else { return r }
@@ -162,7 +171,7 @@ extension Agent {
                 ask += "Your programs so far, and what came of each:\n" + tries.enumerated().map { i, t in
                     "== part \(i + 1)\n" + (i >= tries.count - 3 ? "```js\n\(t.code)\n```\n" : "(code left out)\n") + "-> " + Self.ends(t.report, i >= tries.count - 3 ? 1800 : 400)
                 }.joined(separator: "\n")
-                ask += "\n" + (strip != nil ? "The first picture is the last two seconds of your last program (2x2, oldest first), the second is the screen NOW. " : "") + "In at most three short lines: what worked, what went wrong and why. Then the next whole program, from the state the screen is in now. If the goal is reached already, the program is just done(\"...\")."
+                ask += "\n" + (strip != nil ? "The first picture is \(lives ? "how the latest try ended, its last moments" : "the last two seconds of your last program") (2x2, oldest first), the second is the screen NOW. " : "") + "In at most three short lines: what worked, what went wrong and why. Then the next whole program, from the state the screen is in now. If the goal is reached already, the program is just done(\"...\")."
             }
             emit(.phase(.thinking))
             var msg = ChatMessage(.user, ask, jpeg: frame.jpeg); msg.before = strip

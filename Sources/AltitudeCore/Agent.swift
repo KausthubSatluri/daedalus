@@ -94,6 +94,7 @@ public final class Agent: @unchecked Sendable {
     private var recent: [String] = []        // this task's last action signatures, to catch a step repeated without effect
     private var progress: [String] = []      // this task's step notes: shown every step so finished parts aren't redone
     private var newTask = false              // the first step of a new request: earlier requests are finished
+    private var flown: String?               // the goal last played by programs, until the look after it says how that went
     private var actedSteps = 0               // steps that changed the screen, this task
     private var verifying = false            // asked the model to re-check a "done" on a long task
     private var verified = false
@@ -198,7 +199,7 @@ public final class Agent: @unchecked Sendable {
         var steps = 0, failures = 0
         if let g = goal.last { lastAsked = (g, Date()) }
         goal = []; pages = ""; trace = []; looks = 0; cameByRoute = false; failedOnce = false; taskStart = Date(); actedSteps = 0; verifying = false; verified = false; newTask = true; needsPicture = false; nextSight = nil; calm = false; progress = []; findings = []; recent = []; recentNotes = []; escalate = false; input.clickPid = nil
-        plan = ""; feedback = []; badReplies = 0; idleSteps = 0; lastSay = ""
+        plan = ""; feedback = []; flown = nil; badReplies = 0; idleSteps = 0; lastSay = ""
         // Simple commands skip the screenshot and the model.
         // A request with a note on other ways it was heard goes to the model, except when it only asks for a fact.
         func simple(_ s: String) -> [QuickCommand]? {
@@ -541,6 +542,8 @@ public final class Agent: @unchecked Sendable {
         if let p = obj["plan"] as? String, !p.isEmpty { plan = String(p.prefix(300)) }
         else if let p = obj["plan"] as? [Any], !p.isEmpty { plan = String(p.map { "\($0)" }.joined(separator: "; ").prefix(300)) }
         let sayText = (obj["say"] as? String) ?? ""
+        // A program's "done" isn't proof: one hovered on the title screen for its whole minute and was kept as a way to play.
+        if let g = flown { if obj["played"] as? Bool == false, let s = Skill.match(g, place: await Self.place(frame.displayID), in: Skill.all()) { Skill.forget(s); emit(.step("skill dropped: it didn't play as asked")) }; flown = nil }
         if let f = obj["found"] as? String, !f.trimmingCharacters(in: .whitespaces).isEmpty, !findings.contains(f) {
             findings.append(String(f.prefix(400)))
             while findings.joined().count > 2000 { findings.removeFirst() }
@@ -1433,7 +1436,8 @@ public final class Agent: @unchecked Sendable {
         else if let goal = a["pilot"] as? String {
             describe("play: \(goal.prefix(80))")
             if settings.dryRun { return nil }
-            feedback.append(try await fly(goal, display: frame.displayID) + "\nCheck on this screen whether that's what they asked for; say the result (score, distance, level) if it shows.")
+            feedback.append(try await fly(goal, display: frame.displayID) + "\nCheck on this screen whether that's what they asked for, whatever the program says. If it was, finish with \"played\":true and say the result (score, distance, level) if it shows. If not (it never started, it scored nothing), add \"played\":false and use {\"pilot\":\"the goal again, and what to do differently\"} once more, or say honestly how far it got.")
+            flown = goal
             needsPicture = true
         }
         else if let label = a["next"] as? String { return settings.dryRun ? nil : try await pressNext(label, frame: frame) }

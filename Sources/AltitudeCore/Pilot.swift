@@ -10,7 +10,7 @@ import Vision
 /// no files, no network, no shortcuts. It ends when it says so, when its time is up, when you take the mouse or when another app comes to the front.
 public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     public struct Result: Sendable {
-        public var end = "", why = "", log: [String] = [], things: [String] = [], places: [String: [Double]] = [:], fresh = false, seconds = 0.0, fps = 0.0
+        public var end = "", why = "", log: [String] = [], things: [String] = [], places: [String: [Double]] = [:], fresh = false, lives = 0, seconds = 0.0, fps = 0.0
         public var strip: Data?          // the last moments as one picture
         /// For the model: how it ended and what it wrote down.
         public var report: String {
@@ -26,17 +26,20 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private let q = DispatchQueue(label: "daedalus.pilot", qos: .userInteractive)
     private let input: InputDriver, display: CGDirectDisplayID, window: CGRect, pid: pid_t, keepOut: [CGRect]
     private let bounds: CGRect
+    private var place = ""   // the page or app: things followed by name are only known where they were found
     private var stream: SCStream?, timer: DispatchSourceTimer?, js: JSContext!
     private var pic = Picture(), began = Date(), limit = 60.0, frames = 0, lastBeat = 0.0
     private var result = Result(), finished: ((Result) -> Void)?, over = false
     private var held: [String: (CGKeyCode, CGEventFlags)] = [:], mouseDown = false, pointer: CGPoint?
     private var tracks: [Int: Track] = [:], alias: [Int: String] = [:]
     /// Kept between programs on the same window: where the game is, and the things followed by name.
-    private struct Kept { var pid: pid_t, window: CGRect, area: Pixels.Box?, named: [String: Track], at: Date }
+    private struct Kept { var pid: pid_t, place: String, window: CGRect, view: [Double], named: [String: Track], at: Date }
     nonisolated(unsafe) private static var kept: Kept?
     private static let keptLock = NSLock()
-    private var area: Pixels.Box?, named: [String: Track] = [:]
-    private var strip: [(Double, CGImage)] = [], lastStrip = -9.0
+    /// The part of the screen (0...1000) the pictures show: all of it, or only the game, sharper.
+    private var view = [0.0, 0, 1000, 1000], coming: (view: [Double], w: Int, h: Int, then: JSValue?)?
+    private var named: [String: Track] = [:]
+    private var strip: [(Double, CGImage)] = [], lastStrip = -9.0, death: Data?
     private let reader = Reader()
 
     init(input: InputDriver, display: CGDirectDisplayID, window: CGRect, pid: pid_t, keepOut: [CGRect]) {
@@ -50,6 +53,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard let pid = InputDriver.appShowing(in: area), let window = InputDriver.windowFrame(pid: pid) else { return Result(end: "error", why: "no window is in front") }
         let risky = (await Agent.within(0.6) { UIElements.collect(app: pid, area: area) } ?? []).filter { PlanAhead.commits(["press": 1], label: $0.label, role: $0.role) }.map(\.frame)
         let p = Pilot(input: input, display: display, window: window, pid: pid, keepOut: risky)
+        p.place = await Agent.place(display)
         watching?(p)
         return await p.run(code, seconds: seconds)
     }
@@ -59,6 +63,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     /// Runs the program to its end. Cancelling the task ends it at once, with every key let go.
     func run(_ code: String, seconds: Double) async -> Result {
         limit = min(max(1, seconds), 900)
+        if let k = Self.keptLock.withLock({ Self.kept }), k.pid == pid, k.place == place, k.window == window, Date().timeIntervalSince(k.at) < 900 { view = k.view; named = k.named; for t in named.values { t.resume() } }
         do { try await startStream() } catch { return Result(end: "error", why: "the screen can't be watched: \(error.localizedDescription)") }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { c in
@@ -66,7 +71,6 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     finished = { c.resume(returning: $0) }
                     if over { finish("stopped", ""); return }
                     began = Date()
-                    if let k = Self.keptLock.withLock({ Self.kept }), k.pid == pid, k.window == window, Date().timeIntervalSince(k.at) < 900 { area = k.area; named = k.named; for t in named.values { t.resume() } }
                     start(code)
                 }
             }
@@ -77,7 +81,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     func peek() async -> Result? {
         await withCheckedContinuation { c in q.async { [self] in
             guard finished != nil else { c.resume(returning: nil); return }
-            var r = result; r.end = "still running"; r.seconds = t; r.strip = Self.join(strip.suffix(4).map { $0 }); c.resume(returning: r)
+            var r = result; r.end = "still running"; r.seconds = t; r.strip = death ?? Self.join(strip.suffix(4).map { $0 }); c.resume(returning: r)
         } }
     }
     /// Ends it because something better takes over: keys are let go, nothing else changes.
@@ -87,15 +91,23 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let d = content.displays.first(where: { $0.displayID == display }) ?? content.displays.first else { throw ProviderError(message: "no display") }
         let me = content.applications.filter { $0.processID == getpid() }
-        let cfg = SCStreamConfiguration(), scale = min(1, Double(Self.width) / Double(d.width))
-        cfg.width = Int(Double(d.width) * scale); cfg.height = Int(Double(d.height) * scale)
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60); cfg.pixelFormat = kCVPixelFormatType_32BGRA; cfg.showsCursor = false; cfg.queueDepth = 4
+        let cfg = configuration(view)
         let s = SCStream(filter: SCContentFilter(display: d, excludingApplications: me, exceptingWindows: []), configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
         try await s.startCapture()
         stream = s
         for _ in 0..<100 { if q.sync(execute: { pic.w > 0 }) { return }; try await Task.sleep(nanoseconds: 10_000_000) }
         throw ProviderError(message: "no picture arrived")
+    }
+
+    private func configuration(_ v: [Double]) -> SCStreamConfiguration {
+        let cfg = SCStreamConfiguration()
+        let r = CGRect(x: v[0] * bounds.width / 1000, y: v[1] * bounds.height / 1000, width: (v[2] - v[0]) * bounds.width / 1000, height: (v[3] - v[1]) * bounds.height / 1000)
+        if r.width < bounds.width - 1 || r.height < bounds.height - 1 { cfg.sourceRect = r }
+        let scale = min(2, Double(Self.width) / r.width, 700 / r.height)
+        cfg.width = Int(r.width * scale); cfg.height = Int(r.height * scale)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60); cfg.pixelFormat = kCVPixelFormatType_32BGRA; cfg.showsCursor = false; cfg.queueDepth = 4
+        return cfg
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) { q.async { self.finish("error", "the picture stopped: \(error.localizedDescription)") } }
@@ -108,6 +120,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         if pic.w != w || pic.h != h { pic.px = [UInt8](repeating: 0, count: w * h * 4); pic.w = w; pic.h = h }
         pic.px.withUnsafeMutableBytes { d in for y in 0..<h { memcpy(d.baseAddress! + y * w * 4, base + y * row, w * 4) } }
         pic.at = t; frames += 1
+        if let c = coming, c.w == w, c.h == h { view = c.view; coming = nil; c.then?.call(withArguments: []) }
         if finished != nil { beat(new: true) }
     }
 
@@ -119,6 +132,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         limitScripts()
         expose()
         js.evaluateScript(Self.prelude)
+        let code = code.replacingOccurrences(of: #"(?<![\w.])(?<!await )area\("#, with: "await area(", options: .regularExpression)
         js.evaluateScript("(async()=>{\n\(code)\n})().then(()=>__end('ended','the program came to its end'),e=>__fail(e))", withSourceURL: URL(string: "program"))
         let tm = DispatchSource.makeTimerSource(queue: q)
         tm.schedule(deadline: .now(), repeating: .milliseconds(8)); tm.setEventHandler { [weak self] in self?.beat(new: false) }
@@ -151,7 +165,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         if new {
             for tr in tracks.values { tr.update(pic, at: now) }
             for tr in named.values { tr.update(pic, at: now) }
-            if now - lastStrip > 0.35 { lastStrip = now; if let i = image(area) { strip.append((now, i)); if strip.count > 6 { strip.removeFirst() } } }
+            if now - lastStrip > 0.35 { lastStrip = now; if let i = image() { strip.append((now, i)); if strip.count > 6 { strip.removeFirst() } } }
         }
         js.objectForKeyedSubscript("__tick")?.call(withArguments: [now, new])
     }
@@ -167,31 +181,32 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         let s = stream; stream = nil
         Task { try? await s?.stopCapture() }
         result.end = end; result.why = why; result.seconds = t; result.fps = Double(frames) / max(0.1, t)
-        if let i = image(area) { strip.append((t, i)) }
-        result.strip = Self.join(strip.suffix(4).map { $0 })
+        if let i = image() { strip.append((t, i)) }
+        result.strip = death ?? Self.join(strip.suffix(4).map { $0 })
         for (n, tr) in named.sorted(by: { $0.key < $1.key }) {
             let a = back(tr.x, tr.y)
             if tr.seen { result.places[n] = [a.0, a.1] }
             result.things.append(tr.seen ? "\(n) is at (\(Int(a.0)),\(Int(a.1)))" + tr.motion { self.back($0, $1) } : "\(n) isn't in sight")
         }
-        Self.keptLock.withLock { Self.kept = Kept(pid: pid, window: window, area: area, named: named, at: Date()) }
+        Self.keptLock.withLock { Self.kept = Kept(pid: pid, place: place, window: window, view: view, named: named, at: Date()) }
         tracks = [:]
         f(result)
     }
 
     // MARK: What the program can use
 
-    private func X(_ x: Double) -> Double { x * Double(pic.w) / 1000 }
-    private func Y(_ y: Double) -> Double { y * Double(pic.h) / 1000 }
+    private func X(_ x: Double) -> Double { (x - view[0]) * Double(pic.w) / (view[2] - view[0]) }
+    private func Y(_ y: Double) -> Double { (y - view[1]) * Double(pic.h) / (view[3] - view[1]) }
     private func screen(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: bounds.minX + x * bounds.width / 1000, y: bounds.minY + y * bounds.height / 1000) }
     private func box(_ v: [Double]?) -> (Int, Int, Int, Int) {
-        let v = v.flatMap { $0.count == 4 ? $0 : nil } ?? [0, 0, 1000, 1000]
+        let v = v.flatMap { $0.count == 4 ? $0 : nil } ?? view
         let x0 = max(0, min(pic.w - 1, Int(X(min(v[0], v[2]))))), x1 = max(x0 + 1, min(pic.w, Int(X(max(v[0], v[2])).rounded(.up))))
         let y0 = max(0, min(pic.h - 1, Int(Y(min(v[1], v[3]))))), y1 = max(y0 + 1, min(pic.h, Int(Y(max(v[1], v[3])).rounded(.up))))
         return (x0, y0, x1, y1)
     }
-    private func back(_ x: Double, _ y: Double) -> (Double, Double) { ((x * 10000 / Double(pic.w)).rounded() / 10, (y * 10000 / Double(pic.h)).rounded() / 10) }
+    private func back(_ x: Double, _ y: Double) -> (Double, Double) { (((x * (view[2] - view[0]) / Double(pic.w) + view[0]) * 10).rounded() / 10, ((y * (view[3] - view[1]) / Double(pic.h) + view[1]) * 10).rounded() / 10) }
 
+    private func size(_ w: Double, _ h: Double) -> (Double, Double) { let a = back(w, h), o = back(0, 0); return (a.0 - o.0, a.1 - o.1) }
     private func post(_ k: String, down: Bool) {
         guard let (code, flags) = held[k] else { return }
         input.rawKey(code, flags, down: down)
@@ -235,7 +250,14 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             guard result.log.last?.hasSuffix(" " + s) != true else { return }
             result.log.append(String(format: "%.1f ", t) + s.prefix(200)); if result.log.count > 400 { result.log.removeFirst(100) }
         }
-        set("log", log)
+        set("__log", log)
+        let tuned: @convention(block) (String) -> String = { [unowned self] id in Tuned.get(place + " " + id) ?? "" }
+        set("__tuned", tuned)
+        let keep: @convention(block) (String, String) -> Void = { [unowned self] id, v in Tuned.set(place + " " + id, v) }
+        set("__keep", keep)
+        // The moments before a try ended are what there is to learn from, not the restart after it.
+        let died: @convention(block) () -> Void = { [unowned self] in if let i = image() { strip.append((t, i)) }; death = Self.join(strip.suffix(4).map { $0 }); strip = []; result.lives += 1 }
+        set("__died", died)
         let clock: @convention(block) () -> Double = { [unowned self] in t }
         set("now", clock)
         // The middle color of a small patch, or of a box.
@@ -245,31 +267,38 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         }
         set("__color", color)
         let find: @convention(block) ([Int], Double, [Double], Double, Double, Bool) -> [[Double]] = { [unowned self] rgb, tol, inside, least, most, shade in
-            Pixels.blobs(pic, rgb, tol, inside.count == 4 ? box(inside) : area ?? box(nil), least: Int(least), most: Int(min(most, 1e9)), shade: shade).map { b in
-                let a = back(b.x, b.y), s = back(b.w, b.h); return [a.0, a.1, s.0, s.1, Double(b.n)]
+            Pixels.blobs(pic, rgb, tol, box(inside.count == 4 ? inside : nil), least: Int(least), most: Int(min(most, 1e9)), shade: shade).map { b in
+                let a = back(b.x, b.y), s = size(b.w, b.h); return [a.0, a.1, s.0, s.1, Double(b.n)]
             }
         }
         set("__find", find)
         let row: @convention(block) (Double, [[Int]], Double, Double, Double, Double, Bool) -> [[Double]] = { [unowned self] y, rgbs, tol, x0, x1, gap, shade in
-            Pixels.runs(pic, y: min(pic.h - 1, max(0, Int(Y(y)))), rgbs, tol, Int(X(x0)), Int(X(x1)), gap: max(1, Int(X(gap))), shade: shade).map { [back($0.0, 0).0, back($0.1, 0).0] }
+            Pixels.runs(pic, y: min(pic.h - 1, max(0, Int(Y(y)))), rgbs, tol, Int(X(x0)), Int(X(x1)), gap: max(1, Int(X(view[0] + gap))), shade: shade).map { [back($0.0, 0).0, back($0.1, 0).0] }
         }
         set("__row", row)
         let col: @convention(block) (Double, [[Int]], Double, Double, Double, Double, Bool) -> [[Double]] = { [unowned self] x, rgbs, tol, y0, y1, gap, shade in
-            Pixels.columns(pic, x: min(pic.w - 1, max(0, Int(X(x)))), rgbs, tol, Int(Y(y0)), Int(Y(y1)), gap: max(1, Int(Y(gap))), shade: shade).map { [back(0, $0.0).1, back(0, $0.1).1] }
+            Pixels.columns(pic, x: min(pic.w - 1, max(0, Int(X(x)))), rgbs, tol, Int(Y(y0)), Int(Y(y1)), gap: max(1, Int(Y(view[1] + gap))), shade: shade).map { [back(0, $0.0).1, back(0, $0.1).1] }
         }
         set("__col", col)
         let track: @convention(block) (Int, [Double], [Double]) -> Bool = { [unowned self] id, v, inside in
-            let tr = Track(pic, box(v), inside.count == 4 ? box(inside) : area ?? box(nil)); tracks[id] = tr; return tr.good
+            let tr = Track(pic, box(v), box(inside.count == 4 ? inside : nil)); tracks[id] = tr; return tr.good
         }
         set("__track", track)
         let name: @convention(block) (Int, String, [Double]) -> Bool = { [unowned self] id, n, v in
-            if v.count == 4 { let tr = Track(pic, box(v), area ?? box(nil)); guard tr.good else { return false }; named[n] = tr }
+            if v.count == 4 { let tr = Track(pic, box(v), box(nil)); guard tr.good else { return false }; named[n] = tr }
             guard let tr = named[n] else { return false }
             tracks[id] = nil; alias[id] = n; _ = tr; return true
         }
         set("__name", name)
-        let where_: @convention(block) ([Double]) -> Void = { [unowned self] v in area = v.count == 4 ? box(v) : nil }
-        set("area", where_)
+        let where_: @convention(block) ([Double], JSValue) -> Void = { [unowned self] v, then in
+            let v = v.count == 4 ? [max(0, min(v[0], v[2])), max(0, min(v[1], v[3])), min(1000, max(v[0], v[2])), min(1000, max(v[1], v[3]))] : [0, 0, 1000, 1000]
+            guard v[2] - v[0] > 20, v[3] - v[1] > 20, zip(v, view).contains(where: { abs($0 - $1) > 4 }), let s = stream else { then.call(withArguments: []); return }
+            let cfg = configuration(v)
+            if cfg.width == pic.w, cfg.height == pic.h { cfg.width -= 2 }   // a new size tells the first picture of the new kind
+            coming = (v, cfg.width, cfg.height, then); named = [:]; tracks = [:]; strip = []
+            Task { do { try await s.updateConfiguration(cfg) } catch { self.q.async { self.coming = nil; then.call(withArguments: []) } } }
+        }
+        set("__area", where_)
         let fresh: @convention(block) () -> Void = { [unowned self] in result.fresh = true }
         set("fresh", fresh)
         let wheel: @convention(block) (Double, Double, Double, JSValue) -> Void = { [unowned self] x, y, points, then in
@@ -281,7 +310,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         set("__wheel", wheel)
         let place: @convention(block) (Int) -> [Double] = { [unowned self] id in
             guard let tr = tracks[id] ?? alias[id].flatMap({ named[$0] }) else { return [] }
-            let a = back(tr.x, tr.y), v = back(tr.vx, tr.vy)
+            let a = back(tr.x, tr.y), v = size(tr.vx, tr.vy)
             return [a.0, a.1, v.0, v.1, tr.seen ? 1 : 0, tr.score]
         }
         set("__place", place)
@@ -304,6 +333,8 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     function __tick(t,nw){let r=__s.filter(e=>e[0]<=t);if(r.length){__s=__s.filter(e=>e[0]>t);r.forEach(e=>e[1]())}
      if(nw||t-__n>0.05){__n=t;let f=__f;__f=[];f.forEach(g=>g(t))}}
     function __c(e){if(e)throw new Error(e)}
+    function log(...a){__log(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))}
+    function area(...v){change.m={};return new Promise(r=>__area(v.flat(),r))}
     function frame(){return new Promise(r=>__f.push(r))}
     function sleep(s){const t=now()+s;return new Promise(r=>__s.push([t,r]))}
     function down(...k){k.flat().forEach(x=>__c(__key(x,true)))}
@@ -329,6 +360,22 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
      const dt=t-s.t;if(dt>0.004){const v=(e-s.e)/dt;s.v=dt>0.5?0:s.v*0.75+v*0.25;s.e=e;s.t=t}
      let u=(e+s.v*(o.ahead??0.25))/(o.full??100);if(Math.abs(u)<(o.rest??0.08))u=0;const on=Math.abs(u)>=1||(t%0.1)/0.1<Math.abs(u);
      const want=on&&u?(u>0?b:a):null;for(const x of [a,b])if(x!==want)__key(x,false);if(want)down(want);return u}
+    // Numbers the program isn't sure of, tried out between lives: every other life changes one or two, and what does better on average stays.
+    var __t=null;
+    function tune(o){const id=Object.keys(o).map(k=>k+':'+o[k]).join(),old=JSON.parse(__tuned(id)||'null');
+     __t=old??{id,best:{...o},mean:0,n:0};__t.now={...__t.best};__t.trial=false;__t.k={...__t.best};
+     if(old&&old.n)log('tuned before, '+old.n+' lives: '+JSON.stringify(old.best)+' usually '+old.mean.toFixed(1));return __t.k}
+    function life(score){__died();const t=__t;if(!t){log('life: '+score);return}
+     const r=v=>Math.round(v*1000)/1000;
+     const mid=a=>{const b=[...a].sort((x,y)=>x-y);return b.length?(b[b.length>>1]+b[(b.length-1)>>1])/2:-1/0};t.seen=t.seen??[];t.n++;score=r(score)
+     // Judged by the middle of its last five lives: a restart that didn't take or one lucky run says nothing about the numbers.
+     if(t.trial){if(score>mid(t.seen)){t.best={...t.k};t.seen=[score,...t.seen.slice(0,1)];log('better: '+score+' with '+JSON.stringify(t.best))}}
+     else t.seen=[score,...t.seen].slice(0,5);
+     t.mean=mid(t.seen);if(!isFinite(t.mean))t.mean=score;
+     log('life '+t.n+': '+score+(t.trial?' (trying '+JSON.stringify(t.k)+')':'')+', the best so far usually '+t.mean.toFixed(1));
+     t.trial=!t.trial||Math.random()<0.4;Object.assign(t.k,t.best);
+     if(t.trial){const ks=Object.keys(t.best);for(let i=0;i<(Math.random()<0.5?1:2);i++){const k=ks[Math.floor(Math.random()*ks.length)],v=t.best[k];t.k[k]=r(v+(Math.random()*2-1)*0.35*(Math.abs(v)||1))}}
+     __keep(t.id,JSON.stringify({id:t.id,best:t.best,mean:t.mean,n:t.n,seen:t.seen}))}
     var __id=0;
     function track(b,inside=[]){const i=++__id;if(typeof b==='string'){if(!__name(i,b,inside))throw new Error(inside.length?'nothing distinct to follow in ['+inside+']':'nothing is called '+b+' yet: give its box')}
      else if(!__track(i,b,inside))throw new Error('nothing distinct to follow in ['+b+']');
@@ -352,10 +399,6 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     // MARK: Pictures
 
-    private func image(_ part: Pixels.Box?) -> CGImage? {
-        guard let i = image() else { return nil }
-        return part.flatMap { i.cropping(to: CGRect(x: $0.0, y: $0.1, width: $0.2 - $0.0, height: $0.3 - $0.1)) } ?? i
-    }
     private func image() -> CGImage? {
         guard pic.w > 0, let p = CGDataProvider(data: Data(pic.px) as CFData) else { return nil }
         return CGImage(width: pic.w, height: pic.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pic.w * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -549,5 +592,17 @@ actor Reader {
     private static func words(_ e: AXUIElement) -> String? {
         for k in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] { if let s = UIElements.attr(e, k) as? String, !s.isEmpty { return s } }
         return nil
+    }
+}
+
+/// What programs found out about their own numbers, kept on this Mac.
+enum Tuned {
+    static let file = Paths.support.appendingPathComponent("tuned.json")
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var all: [String: String]?
+    private static func load() -> [String: String] { all ?? ((try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]) }
+    static func get(_ k: String) -> String? { lock.withLock { let a = load(); all = a; return a[k] } }
+    static func set(_ k: String, _ v: String) {
+        lock.withLock { var a = load(); if a.count > 300 { a = [:] }; a[k] = v; all = a; if let d = try? JSONEncoder().encode(a) { try? d.write(to: file, options: .atomic) } }
     }
 }
