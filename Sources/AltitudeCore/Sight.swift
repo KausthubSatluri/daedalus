@@ -28,7 +28,7 @@ public struct Sight: Sendable {
         let visual: Set<String> = ["color", "colour", "colors", "red", "blue", "green", "yellow", "orange", "purple", "black", "white", "gray", "grey", "pink", "picture", "pictures", "image", "images", "photo", "photos", "icon", "icons", "logo",
             "drawing", "draw", "circle", "arrow", "highlight", "highlighted", "video", "game", "chess", "chart", "graph", "diagram", "figure", "meme", "looks", "wearing", "blurry", "drag", "crop", "dock"]
         let w = Set(request.lowercased().split { !$0.isLetter }.map(String.init))
-        return !visual.isDisjoint(with: w) || request.lowercased().contains("look like") || request.lowercased().contains("looks like")
+        return !visual.isDisjoint(with: w) || ["street view", "where in the world", "what place is this", "look like"].contains { request.lowercased().contains($0) } || request.lowercased().contains("looks like")
     }
 
     /// Whether the text says enough about this window to begin with. An app that shows macOS a few buttons and nothing else needs the picture.
