@@ -144,6 +144,9 @@ public actor Antigravity {
         func closed(_ n: Int) -> Bool { lock.withLock { open.remove(n); if open.isEmpty { over = true }; return open.isEmpty } }
     }
 
+    /// Writing a program takes thinking first, and isn't JSON.
+    private static func writes(_ system: String) -> Bool { system.contains("```js block") }
+    private static func rules(_ system: String) -> String { "\nDo not call any tools, read files, or run commands." + (writes(system) ? "" : " Reply with ONE JSON object only.") }
     private let args: [String]
     private let timeout: Double, idleSeconds: Double
     private var connection: ACPConnection?
@@ -234,11 +237,12 @@ public actor Antigravity {
         do {
             let session: String
             if let sid { session = sid } else {
-                session = try await c.newSession(system: plan.system + "\nDo not call any tools, read files, or run commands. Reply with ONE JSON object only.",
+                session = try await c.newSession(system: plan.system + Self.rules(plan.system),
                                                  model: config.model)
             }
             var blocks: [[String: Any]] = []
             if plan.jpeg != nil { if pictured.count > 200 { pictured = [] }; pictured.insert(session) }
+            if plan.jpeg != nil, let b = messages.last?.before { blocks.append(["type": "image", "data": b.base64EncodedString(), "mimeType": "image/jpeg"]) }
             if let jpeg = plan.jpeg { blocks.append(["type": "image", "data": jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
             blocks.append(["type": "text", "text": plan.prompt])
             // ALTITUDE_DUMP=<folder>: each request as sent, for trying other wordings without the app.
@@ -260,7 +264,7 @@ public actor Antigravity {
             }
             let firstAsk = Task { await ask(0, session) }
             // A request without a picture begins sooner (1.3 s; one in twenty over 2.0), so it's late sooner.
-            let model = config.model, hedge = plan.jpeg == nil ? hedgeAfter * 0.73 : hedgeAfter, system = plan.system + "\nDo not call any tools, read files, or run commands. Reply with ONE JSON object only."
+            let model = config.model, hedge = Self.writes(plan.system) ? 25 : plan.jpeg == nil ? hedgeAfter * 0.73 : hedgeAfter, system = plan.system + Self.rules(plan.system)
             let secondAsk = Task {
                 try await Task.sleep(nanoseconds: UInt64(hedge * 1e9))
                 guard race.enter(), let s2 = try? await c.newSession(system: system, model: model) else { return }

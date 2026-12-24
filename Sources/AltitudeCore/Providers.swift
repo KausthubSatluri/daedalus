@@ -5,6 +5,7 @@ public struct ChatMessage: Sendable {
     public var role: Role
     public var text: String
     public var jpeg: Data?   // at most one image per message; only the newest is ever sent
+    var before: Data?        // a picture of the moments before, sent ahead of it (Antigravity)
     public init(_ role: Role, _ text: String, jpeg: Data? = nil) { self.role = role; self.text = text; self.jpeg = jpeg }
 }
 

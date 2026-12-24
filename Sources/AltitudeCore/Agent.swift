@@ -308,6 +308,7 @@ public final class Agent: @unchecked Sendable {
         {"click":[x,y]} {"double":[x,y]} {"right":[x,y]} {"move":[x,y]} {"drag":[x1,y1,x2,y2]} {"scroll":[x,y,dy]} (at a point over the pane to scroll; dy<0 scrolls down; -10 is about half a screen, never more than most of the pane; -3 for "a little"; to jump to the top or bottom use cmd+up / cmd+down) {"scroll":[x,y,"words"]} scrolls that pane until those words show, from anywhere on the page, in one step: use it alone to reach anything you can name (never open a section or its contents list first), after checking it isn't already on screen.
         {"quit":"App name"} quits exactly that app and checks it's gone, wherever its window is (never use cmd+q; several in one reply are fine; for Finder it closes the windows). {"select":"exact words"} selects those words in the text field you're typing in (["words",2] for the 2nd match); then {"type":"new words"} replaces them.
         {"type":"text"} {"key":"cmd+s"} {"hold":["w",1.5]} or {"hold":[["right","up"],0.8]} (hold one or more keys together for games, max 5 s) {"open":"App name or https URL"} {"wait":0.5}
+        {"pilot":"the whole goal in words, with the keys if you know them"} plays a game or steers something that moves on its own: small programs then watch every frame and press the keys, many times faster than you can look. Use it, alone, for any game with movement or many quick moves, as soon as the game is on screen; single keys and holds only for menus.
         {"path":[x1,y1,x2,y2,x3,y3,...]} (one mouse-down drag through all points: freehand drawing, curves)
         {"window":["App name",x,y,w,h]} (move/resize that app's front window, in screenshot pixels: halves, quarters, exact splits) {"window":["App name","monitor"]} or {"window":["App name",2]} (move that app's window to another screen; never drag windows between screens)
         {"zoom":[x,y,w,h]} (make it your last action; the next screenshot shows just that area, sharper: use it when text or icons are too small to read, like menu bar icons, before clicking them)
@@ -424,6 +425,8 @@ public final class Agent: @unchecked Sendable {
         // the email was written, and the model typed placeholder text.
         if !findings.isEmpty { text += "\nFacts you found earlier in this task (use these, don't look them up again): " + findings.joined(separator: " | ") }
         if told.count > 1 { text += "\nWhat you told the user recently (facts in these still hold; don't ask for what you already know): " + told.dropLast().joined(separator: " | ") }
+        // Looking around has to end some time: one search for "more clues" went on for 26 looks and two minutes without an answer.
+        if looks >= 7, looks % 3 == 1 { text += "\nThis is look \(looks + 1), \(Int(Date().timeIntervalSince(taskStart))) s in. If you've been searching or checking, stop now and act on your best answer; go on only with steps that surely bring the task closer." }
         let hadFeedback = !feedback.isEmpty && !calm
         calm = false
         if !feedback.isEmpty { text += "\n" + feedback.joined(separator: "\n") }
@@ -472,7 +475,10 @@ public final class Agent: @unchecked Sendable {
         looks += 1
         // The same request as one that worked: its way is taken without asking the model. If a part fails, the model takes over.
         let known = first && zoom == nil && scriptedModel == nil && !settings.dryRun && goal.count == 1 ? Routes.same(goal[0], in: Routes.all()) : nil
-        if let known { cameByRoute = true; reply = Routes.reply(known); emit(.step("known way: \(known.steps.count) step(s), no model")) }
+        if known == nil, first, zoom == nil, scriptedModel == nil, !settings.dryRun, ready == nil, provider.kind == .antigravity, Pilot.wants(goal.joined(separator: " ")) {
+            reply = "{\"actions\":[{\"pilot\":\(Self.quoted(Routes.plain(goal.joined(separator: " / "))))}],\"note\":\"Playing\",\"done\":false}"; emit(.step("a game: programs at once"))
+        }
+        else if let known { cameByRoute = true; reply = Routes.reply(known); emit(.step("known way: \(known.steps.count) step(s), no model")) }
         else if let ready {
             let (r, usage) = (ready.reply, ready.usage)
             // Begun while you were still finishing your sentence.
@@ -903,7 +909,7 @@ public final class Agent: @unchecked Sendable {
     }
 
     static let actionNames = ["press", "screen", "zoom", "open", "click", "double", "right", "move", "drag", "scroll", "path", "window", "type", "key", "hold", "wait",
-                              "label", "arrow", "circle", "checklist", "check", "clear", "style", "confirm", "handoff", "remember", "system", "quit", "select", "menu", "next", "expect", "read", "new"]
+                              "label", "arrow", "circle", "checklist", "check", "clear", "style", "confirm", "handoff", "remember", "system", "quit", "select", "menu", "next", "expect", "read", "new", "pilot"]
     static let aliases = ["keys": "key", "hotkey": "key", "shortcut": "key", "text": "type", "write": "type",
                           "double_click": "double", "doubleclick": "double", "right_click": "right", "rightclick": "right",
                           "left_click": "click", "sleep": "wait", "launch": "open", "url": "open"]
@@ -966,7 +972,7 @@ public final class Agent: @unchecked Sendable {
             guard let path = v as? [String], path.count >= 2, path.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return "menu needs [\"Menu\",\"Item\"]" }
             return nil
         case "next", "expect": return ((v as? String) ?? "").trimmingCharacters(in: .whitespaces).isEmpty ? "\(name) needs the words to look for" : nil
-        case "confirm", "handoff", "remember": return v is String ? nil : "\(name) needs a string"
+        case "confirm", "handoff", "remember", "pilot": return v is String ? nil : "\(name) needs a string"
         default: return nil
         }
     }
@@ -1035,7 +1041,7 @@ public final class Agent: @unchecked Sendable {
     /// ends your turn. Nothing is done with it, except loading pages it wants to read, until the finished request turns out to be these words.
     public func prepare(_ said: String, note: String? = nil) {
         let k = Self.key(said)
-        guard Sight.on, scriptedModel == nil, !settings.dryRun, settings.active.kind == .antigravity, k.contains(" "), !lock.withLock({ loop != nil || prepared?.key == k && prepared?.note == note }),
+        guard Sight.on, scriptedModel == nil, !settings.dryRun, settings.active.kind == .antigravity, k.contains(" "), !Pilot.wants(said), !lock.withLock({ loop != nil || prepared?.key == k && prepared?.note == note }),
               Routes.same(said, in: Routes.all()) == nil else { return }
         emit(.step("preparing: \(said)"))
         let display = Screen.displayID(), width = settings.screenshotWidth, provider = settings.active, began = Date(), system = systemPrompt, context = context, told = told
@@ -1185,7 +1191,7 @@ public final class Agent: @unchecked Sendable {
             Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)); if once.claim() { c.resume(returning: nil) } }
         }
     }
-    static let screenChanging: Set<String> = ["press", "screen", "zoom", "click", "double", "right", "drag", "path", "type", "key", "hold", "open", "scroll", "window", "handoff", "menu", "next", "new"]
+    static let screenChanging: Set<String> = ["press", "screen", "zoom", "click", "double", "right", "drag", "path", "type", "key", "hold", "open", "scroll", "window", "handoff", "menu", "next", "new", "pilot"]
 
     static func compactJSON(_ o: [String: Any], fallback: String) -> String {
         guard !o.isEmpty, let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { return fallback }
@@ -1195,7 +1201,7 @@ public final class Agent: @unchecked Sendable {
     public static func parseHold(_ v: Any) -> (keys: [String], seconds: Double)? {
         guard let arr = v as? [Any], !arr.isEmpty else { return nil }
         func asSeconds(_ x: Any) -> Double? {
-            if x is Bool { return nil }
+            if let n = x as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }   // `is Bool` also took a plain 1 for true: every hold of exactly one second was refused
             if let n = x as? NSNumber { return n.doubleValue.isFinite ? n.doubleValue : nil }
             if let s = x as? String, InputDriver.parseCombo(s) == nil,
                let d = Double(s.trimmingCharacters(in: .whitespaces)), d.isFinite { return d }
@@ -1423,6 +1429,12 @@ public final class Agent: @unchecked Sendable {
             if let rows = v[1] as? [[Any]] { return await OfficeFiles.sheet(app: app, rows: rows, title: title) }
             if let slides = v[1] as? [[String: Any]] { return await OfficeFiles.deck(app: app, slides: slides, title: title) }
             return "new needs text, rows or slides"
+        }
+        else if let goal = a["pilot"] as? String {
+            describe("play: \(goal.prefix(80))")
+            if settings.dryRun { return nil }
+            feedback.append(try await fly(goal, display: frame.displayID) + "\nCheck on this screen whether that's what they asked for; say the result (score, distance, level) if it shows.")
+            needsPicture = true
         }
         else if let label = a["next"] as? String { return settings.dryRun ? nil : try await pressNext(label, frame: frame) }
         else if let words = a["expect"] as? String { return settings.dryRun ? nil : try await expect(words, frame: frame) }

@@ -1147,6 +1147,16 @@ do {
     check(InputDriver.parseCombo("cmd++")?.0 == 24 && InputDriver.parseCombo("page down")?.0 == 121 && InputDriver.parseCombo("arrowdown")?.0 == 125, "key aliases")
 
     // Multi-key hold parsing and validation.
+    let one = (try? JSONSerialization.jsonObject(with: Data(#"{"hold":["w",1]}"#.utf8)) as? [String: Any])?["hold"]
+    check(one.flatMap { Agent.parseHold($0) }?.seconds == 1, "parseHold: exactly one second, as it comes out of JSON")
+    check(["Play this level of Fireboy and Watergirl.", "Drive this car along the road.", "Keep playing this game until you lose."].allSatisfy(Pilot.wants)
+          && ["Play some music", "Play the next song", "Open Slow Roads and drive", "Play the video in the race article", "Drive to Boston", "Finish my essay", "What's the score of the game?"].allSatisfy { !Pilot.wants($0) }, "pilot: only requests to play what's in front")
+    check(Pilot.program(in: "It missed.\n```js\nawait frame()\n```\n")?.code == "await frame()" && Pilot.program(in: "It missed.\n```js\nawait frame()")  == nil && Pilot.program(in: "{}") == nil, "pilot: the program in a reply, none when cut off")
+    check(Skill.agrees(["a": [100, 100]], ["a": [120, 110], "b": [0, 0]]) && !Skill.agrees(["a": [100, 100]], ["a": [200, 100]]) && !Skill.agrees(["a": [1, 1]], [:]), "skill: ended where it did before")
+    let skillFile = FileManager.default.temporaryDirectory.appendingPathComponent("skills-\(UUID().uuidString).json")
+    Skill.keep(Skill(place: "a.com/game", goal: "Play this level to the end", parts: [], seconds: 1, used: Date()), file: skillFile)
+    check(Skill.match("Play the level to its end", place: "a.com/game", in: Skill.all(skillFile)) != nil && Skill.match("Play this level to the end", place: "b.com", in: Skill.all(skillFile)) == nil, "skill: found again for the same goal in the same place only")
+    try? FileManager.default.removeItem(at: skillFile)
     let h1 = Agent.parseHold(["w", 1.5])
     check(h1?.keys == ["w"] && h1?.seconds == 1.5, "parseHold single key")
     let h2 = Agent.parseHold([["right", "up"], 0.8])

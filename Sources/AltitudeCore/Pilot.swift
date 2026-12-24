@@ -10,7 +10,7 @@ import Vision
 /// no files, no network, no shortcuts. It ends when it says so, when its time is up, when you take the mouse or when another app comes to the front.
 public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     public struct Result: Sendable {
-        public var end = "", why = "", log: [String] = [], things: [String] = [], seconds = 0.0, fps = 0.0
+        public var end = "", why = "", log: [String] = [], things: [String] = [], places: [String: [Double]] = [:], fresh = false, seconds = 0.0, fps = 0.0
         public var strip: Data?          // the last moments as one picture
         /// For the model: how it ended and what it wrote down.
         public var report: String {
@@ -44,11 +44,14 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     /// Runs a program on the window in front, kept away from buttons that send, buy or delete.
-    static func fly(_ code: String, seconds: Double, input: InputDriver, display: CGDirectDisplayID? = nil) async -> Result {
+    /// `watching` gets hold of it while it runs, to look over its shoulder.
+    static func fly(_ code: String, seconds: Double, input: InputDriver, display: CGDirectDisplayID? = nil, watching: ((Pilot) -> Void)? = nil) async -> Result {
         let display = display ?? Screen.displayID(), area = CGDisplayBounds(display)
         guard let pid = InputDriver.appShowing(in: area), let window = InputDriver.windowFrame(pid: pid) else { return Result(end: "error", why: "no window is in front") }
         let risky = (await Agent.within(0.6) { UIElements.collect(app: pid, area: area) } ?? []).filter { PlanAhead.commits(["press": 1], label: $0.label, role: $0.role) }.map(\.frame)
-        return await Pilot(input: input, display: display, window: window, pid: pid, keepOut: risky).run(code, seconds: seconds)
+        let p = Pilot(input: input, display: display, window: window, pid: pid, keepOut: risky)
+        watching?(p)
+        return await p.run(code, seconds: seconds)
     }
 
     // MARK: Running
@@ -69,6 +72,16 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             }
         } onCancel: { q.async { self.finish("stopped", "") } }
     }
+
+    /// How it's going so far, while it goes on. Nil once it has ended.
+    func peek() async -> Result? {
+        await withCheckedContinuation { c in q.async { [self] in
+            guard finished != nil else { c.resume(returning: nil); return }
+            var r = result; r.end = "still running"; r.seconds = t; r.strip = Self.join(strip.suffix(4).map { $0 }); c.resume(returning: r)
+        } }
+    }
+    /// Ends it because something better takes over: keys are let go, nothing else changes.
+    func replace(_ why: String) { q.async { self.finish("replaced", why) } }
 
     private func startStream() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -158,6 +171,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         result.strip = Self.join(strip.suffix(4).map { $0 })
         for (n, tr) in named.sorted(by: { $0.key < $1.key }) {
             let a = back(tr.x, tr.y)
+            if tr.seen { result.places[n] = [a.0, a.1] }
             result.things.append(tr.seen ? "\(n) is at (\(Int(a.0)),\(Int(a.1)))" + tr.motion { self.back($0, $1) } : "\(n) isn't in sight")
         }
         Self.keptLock.withLock { Self.kept = Kept(pid: pid, window: window, area: area, named: named, at: Date()) }
@@ -256,6 +270,15 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         set("__name", name)
         let where_: @convention(block) ([Double]) -> Void = { [unowned self] v in area = v.count == 4 ? box(v) : nil }
         set("area", where_)
+        let fresh: @convention(block) () -> Void = { [unowned self] in result.fresh = true }
+        set("fresh", fresh)
+        let wheel: @convention(block) (Double, Double, Double, JSValue) -> Void = { [unowned self] x, y, points, then in
+            let p = screen(x, y); guard window.contains(p), !over else { then.call(withArguments: []); return }
+            pointer = p
+            let me = Unmanaged.passRetained(self)
+            Task { [input] in await input.scroll(at: p, points: Int(max(-3000, min(3000, points)))); let s = me.takeRetainedValue(); s.q.async { if !s.over { then.call(withArguments: []) } } }
+        }
+        set("__wheel", wheel)
         let place: @convention(block) (Int) -> [Double] = { [unowned self] id in
             guard let tr = tracks[id] ?? alias[id].flatMap({ named[$0] }) else { return [] }
             let a = back(tr.x, tr.y), v = back(tr.vx, tr.vy)
@@ -291,6 +314,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     function __p(a,b){return Array.isArray(a)?a:[a,b]}
     async function click(a,b,s=0.04){const p=__p(a,b);__c(__mouse('move',p[0],p[1]));await sleep(0.02);__c(__mouse('down',p[0],p[1]));await sleep(s);__c(__mouse('up',p[0],p[1]))}
     function aim(a,b){const p=__p(a,b);__c(__mouse('move',p[0],p[1]))}
+    function scroll(x,y,p){return new Promise(r=>__wheel(x,y,p,r))}
     function press(a,b){const p=__p(a,b);__c(__mouse('down',p[0],p[1]))}
     function release(a,b){const p=__p(a,b);__c(__mouse('up',p[0],p[1]))}
     function color(...a){return __color(a.flat())}
@@ -414,11 +438,18 @@ final class Track {
     private var weight = [Float](repeating: 0, count: 4096)
     private let w: Int, h: Int, full: Float, inside: Pixels.Box
     private var at = 0.0, lost = 0
+    /// The picture it was first seen in: what hasn't changed since, outside its own box, is scenery, whatever its color (a red gem beside a red figure).
+    private let scene: [UInt8], sceneWidth: Int, own: Pixels.Box
+    @inline(__always) private func scenery(_ p: UnsafePointer<UInt8>, _ s: UnsafePointer<UInt8>, _ i: Int, _ x: Int, _ y: Int) -> Bool {
+        if x >= own.0, x < own.2, y >= own.1, y < own.3 { return false }
+        return abs(Int(p[i]) - Int(s[i])) < 14 && abs(Int(p[i + 1]) - Int(s[i + 1])) < 14 && abs(Int(p[i + 2]) - Int(s[i + 2])) < 14
+    }
 
     @inline(__always) private static func bin(_ p: UnsafePointer<UInt8>, _ i: Int) -> Int { Int(p[i + 2] >> 4) << 8 | Int(p[i + 1] >> 4) << 4 | Int(p[i] >> 4) }
 
     init(_ p: Pilot.Picture, _ b: Pixels.Box, _ inside: Pixels.Box) {
         w = max(3, b.2 - b.0); h = max(3, b.3 - b.1); x = Double(b.0 + b.2) / 2; y = Double(b.1 + b.3) / 2; self.inside = inside
+        scene = p.px; sceneWidth = p.w; let m = 4; self.own = (b.0 - m, b.1 - m, b.2 + m, b.3 + m)
         var own = [Float](repeating: 0, count: 4096), rest = own, no: Float = 0, nr: Float = 0
         p.px.withUnsafeBufferPointer { px in
             for yy in stride(from: inside.1, to: inside.3, by: 1) { for xx in stride(from: inside.0, to: inside.2, by: 1) {
@@ -465,9 +496,14 @@ final class Track {
         // The place where a box of its size holds the most of its colors: sums over a table of running totals.
         let W = x1 - x0 + 1, H = y1 - y0 + 1
         var sum = [Float](repeating: 0, count: W * H)
-        p.px.withUnsafeBufferPointer { px in weight.withUnsafeBufferPointer { wt in sum.withUnsafeMutableBufferPointer { s in
-            for yy in 1..<H { var line: Float = 0; for xx in 1..<W { line += wt[Self.bin(px.baseAddress!, ((yy + y0 - 1) * p.w + xx + x0 - 1) * 4)]; s[yy * W + xx] = s[(yy - 1) * W + xx] + line } }
-        } } }
+        guard p.w == sceneWidth, p.px.count == scene.count else { seen = false; return }
+        p.px.withUnsafeBufferPointer { px in scene.withUnsafeBufferPointer { sc in weight.withUnsafeBufferPointer { wt in sum.withUnsafeMutableBufferPointer { s in
+            for yy in 1..<H { var line: Float = 0; for xx in 1..<W {
+                let X = xx + x0 - 1, Y = yy + y0 - 1, i = (Y * p.w + X) * 4, v = wt[Self.bin(px.baseAddress!, i)]
+                if v > 0, !scenery(px.baseAddress!, sc.baseAddress!, i, X, Y) { line += v }
+                s[yy * W + xx] = s[(yy - 1) * W + xx] + line
+            } }
+        } } } }
         var best: Float = -1, bx = 0, by = 0
         for yy in 0..<(H - h) { for xx in 0..<(W - w) {
             let v = sum[(yy + h) * W + xx + w] - sum[yy * W + xx + w] - sum[(yy + h) * W + xx] + sum[yy * W + xx]
@@ -477,7 +513,7 @@ final class Track {
         guard score > (lost > 6 ? 0.55 : 0.3) else { lost += 1; seen = lost < 4; if !seen { vx = 0; vy = 0 }; return }
         // Its middle: the balance point of its colors in that box.
         var mx: Float = 0, my: Float = 0, m: Float = 0
-        p.px.withUnsafeBufferPointer { px in for yy in by..<(by + h) { for xx in bx..<(bx + w) { let v = weight[Self.bin(px.baseAddress!, ((yy + y0) * p.w + xx + x0) * 4)]; mx += v * Float(xx); my += v * Float(yy); m += v } } }
+        for yy in by..<(by + h) { for xx in bx..<(bx + w) { let v = sum[(yy + 1) * W + xx + 1] - sum[yy * W + xx + 1] - sum[(yy + 1) * W + xx] + sum[yy * W + xx]; mx += v * Float(xx); my += v * Float(yy); m += v } }
         let nx = Double(mx / max(m, 0.01)) + Double(x0) + 0.5, ny = Double(my / max(m, 0.01)) + Double(y0) + 0.5
         if lost > 3 { vx = 0; vy = 0 } else { vx = vx * 0.6 + (nx - x) / dt * 0.4; vy = vy * 0.6 + (ny - y) / dt * 0.4 }
         x = nx; y = ny; lost = 0; seen = true
