@@ -26,7 +26,7 @@ Goal: as fast and reliable as doing it by hand. The user notices every extra sec
 ```sh
 scripts/bootstrap.sh                          # only if vendor/ is missing (it downloads: ask first)
 swift build                                   # debug build
-swift run altitude-tests                      # unit tests; all must pass (688 at the time of writing)
+swift run altitude-tests                      # unit tests; all must pass (693 at the time of writing)
 scripts/build-app.sh                          # release build, signs it, replaces ~/Applications/Daedalus.app
 ```
 After `build-app.sh`, restart the app so the user gets the change:
@@ -90,6 +90,9 @@ For macOS's side use `/usr/bin/log show` (in zsh, plain `log` is something else)
 ### Speed
 `docs/speed.md`: where the time goes, what was tried, what is left. Read it before changing prompts, waits, `Routes` or the model connection. Check what a faster
 version really did (the file, the board, the page), not what it said.
+
+### Games and moving things
+`docs/realtime.md`: programs the model writes and the Mac runs on every frame (`Pilot`, `Flight`). Try changes with `scripts/dae pilot FILE.js`, which costs no quota.
 
 ## Must not change
 The app was renamed, but these keep the old name on purpose:

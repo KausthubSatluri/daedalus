@@ -88,6 +88,7 @@ extension Pilot {
     - Things that come at you: decide by time, not distance. Measure their speed over the frames (dx/dt, smoothed) and act when distance/speed drops below a time; that stays right when the game gets faster, a fixed distance doesn't. Too early is as deadly as too late (you come down on it): put that time in tune().
     - After a game over the restart key is often ignored for about a second: wait, press, and check that things move again before the next try counts.
     - Steer by where you want to be a moment from now (a line further ahead), and start from a known state (the reset key, the start of the level) before sampling colors.
+    - If the keys do nothing at first, the game doesn't have the keyboard: click once on an empty part of it, then go on.
     - Check that you really move (the speed, or change(...) over 1-2 s); if not for 2-3 s, do what gets you free.
     - A long level goes in stages: write the program for as far as you can be sure of from this picture, check each step by where things really are (positions from track, not time), and end with look("where I got to"); you go on from there with a new picture. Follow each character with its own track, move it to a place (hold the key until p.x is there), and jump from a chosen spot.
     - Before a step that can kill, check in the program that everything stands where the step needs it (p.x, p.y), and stop with look if not. Move one character at a time past dangers, and leave the other well away from edges.
@@ -101,7 +102,6 @@ extension Agent {
     /// Plays until the goal is reached, the programs stop getting anywhere, or you step in. Returns what the model is told about it.
     func fly(_ goal: String, display: CGDirectDisplayID) async throws -> String {
         let place = await Self.place(display), t0 = Date(), provider = settings.active
-        struct Try { var code: String, report: String, end: String, places: [String: [Double]] }
         var tries: [Try] = [], first = 0   // `first`: where the run that counts began, after the last restart
         var strip: Data?, lives = false
         var better: (code: String, words: String)?   // written while the one before was still playing
@@ -149,16 +149,23 @@ extension Agent {
             }
         }
         func over(_ r: Pilot.Result) -> Bool { ["user", "away", "stopped"].contains(r.end) }
-        let known = Skill.match(goal, place: place, in: Skill.all())
+        var reached = false
+        defer { let t = tries; Try.lock.withLock { Try.unfinished = reached || t.isEmpty ? nil : (place, goal, t, Date()) } }
+        if let u = Try.lock.withLock({ Try.unfinished }), u.place == place, Date().timeIntervalSince(u.at) < 3600, Routes.words(u.goal) == Routes.words(goal) {
+            tries = Array(u.tries.suffix(12)); first = tries.count
+            emit(.step("going on from \(tries.count) earlier program(s)"))
+        }
+        let known = tries.isEmpty ? Skill.match(goal, place: place, in: Skill.all()) : nil
         if let known {
             emit(.step("known skill: \(known.parts.count) program(s), no model"))
             for (i, p) in known.parts.enumerated() {
                 emitAction("program \(i + 1) of \(known.parts.count) from last time")
                 let before = tries.count, r = try await play(p.code)
                 if over(r) { return "The program stopped: \(r.why)." }
-                let same = tries.count == before + 1 && r.end == p.end
-                if i == known.parts.count - 1, same { Skill.keep(known); return "A program that worked before did it again. \(r.report)" }
-                if r.end == "done" { return "Your program says the goal is reached: \(r.report)" }
+                // Where things stand decides, also when the model had to step in on the way there.
+                let same = p.places.isEmpty ? tries.count == before + 1 && r.end == p.end : r.end == p.end
+                if i == known.parts.count - 1, same, tries.count == before + 1 || r.end == "done" { reached = true; Skill.keep(known); return "A program that worked before did it again. \(r.report)" }
+                if r.end == "done" { reached = true; return "Your program says the goal is reached: \(r.report)" }
                 if !same || !Skill.agrees(p.places, r.places) { emit(.step("the skill went another way at program \(i + 1): the model goes on")); break }
             }
         }
@@ -189,6 +196,7 @@ extension Agent {
             let r = try await play(p.code)
             if over(r) { return "The program stopped: \(r.why)." }
             if r.end == "done" {
+                reached = true
                 let parts = tries[first...].filter { $0.end != "error" && $0.end != "replaced" }.map { Skill.Part(code: $0.code, end: $0.end, places: $0.places) }
                 // Programs that call on others by number can't be kept without them.
                 if !parts.contains(where: { $0.code.contains("part(") }) { Skill.keep(Skill(place: place, goal: goal, parts: Array(parts), seconds: Date().timeIntervalSince(t0), used: Date())); emit(.step("skill kept: \(parts.count) program(s)")) }
@@ -208,6 +216,14 @@ extension Agent {
         }
         return app.localizedName ?? ""
     }
+}
+
+/// One program of a flight and what came of it.
+struct Try: Sendable {
+    var code: String, report: String, end: String, places: [String: [Double]]
+    /// The last flight that was stopped or ran out before its goal: asked for again within the hour, it goes on from what was learned.
+    nonisolated(unsafe) static var unfinished: (place: String, goal: String, tries: [Try], at: Date)?
+    static let lock = NSLock()
 }
 
 /// Hands the running program to whoever looks over its shoulder.

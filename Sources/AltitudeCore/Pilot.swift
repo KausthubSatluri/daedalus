@@ -30,7 +30,7 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private var stream: SCStream?, timer: DispatchSourceTimer?, js: JSContext!
     private var pic = Picture(), began = Date(), limit = 60.0, frames = 0, lastBeat = 0.0
     private var result = Result(), finished: ((Result) -> Void)?, over = false
-    private var held: [String: (CGKeyCode, CGEventFlags)] = [:], mouseDown = false, pointer: CGPoint?
+    private var held: [String: (CGKeyCode, CGEventFlags)] = [:], mouseDown = false, pointer: CGPoint?, elsewhere = 0
     private var tracks: [Int: Track] = [:], alias: [Int: String] = [:]
     /// Kept between programs on the same window: where the game is, and the things followed by name.
     private struct Kept { var pid: pid_t, place: String, window: CGRect, view: [Double], named: [String: Track], at: Date }
@@ -158,7 +158,9 @@ public final class Pilot: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         if now > limit { finish("time", "its \(Int(limit)) s are up"); return }
         if now - lastBeat > 0.25 {
             lastBeat = now
-            if let p = pointer { let m = InputDriver.pointer; if hypot(m.x - p.x, m.y - p.y) > 30 { finish("user", "the user took the mouse"); return } }
+            if let p = pointer { let m = InputDriver.pointer
+                // Three times in a row: right after the program moved it, macOS can still give the place before.
+                if hypot(m.x - p.x, m.y - p.y) > 30 { elsewhere += 1; if elsewhere >= 3 { finish("user", "the user took the mouse"); return } } else { elsewhere = 0 } }
             else { pointer = InputDriver.pointer }
             if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != pid, f.processIdentifier != getpid() { finish("away", "\(f.localizedName ?? "another app") came to the front"); return }
         }
