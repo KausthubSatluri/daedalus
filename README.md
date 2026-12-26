@@ -167,7 +167,7 @@ What does carry over is **remembered preferences** ("use Apple Mail for email").
 them, and Settings › General lists them, where you can forget one or all. Settings, shortcut and model are saved
 automatically. The main window opens at launch, from the Dock icon, and with **⌘0**.
 
-Settings (**⌘,**) cover custom instructions, mouse speed (Deliberate, Balanced, Fast), model speed (Default,
+Settings (**⌘,**) cover custom instructions, typing speed (Deliberate, Balanced, Fast), model speed (Default,
 Fastest), drawings on screen (only when helpful, or off), keep focus, memory and reset, shortcut, providers and API
 keys (stored in the Keychain), speech model, spoken replies and voice, and token budget.
 

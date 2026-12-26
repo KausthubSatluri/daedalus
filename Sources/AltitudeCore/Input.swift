@@ -3,7 +3,8 @@ import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 
-public enum Gesture: String, Sendable { case move, click, doubleClick, rightClick, drag, scroll, type, key }
+/// `start`: where the pointer was before a move, so the drawn one sets off from there.
+public enum Gesture: String, Sendable { case start, move, click, doubleClick, rightClick, drag, scroll, type, key }
 
 /// Synthesizes mouse and keyboard input. Every move is reported to `onCursor` so the app can draw its own agent cursor.
 public final class InputDriver: @unchecked Sendable {
@@ -76,17 +77,14 @@ public final class InputDriver: @unchecked Sendable {
         return true
     }
 
+    /// The pointer is there at once. The app draws the way it came (`CursorWarp`), which nothing waits for.
     public func move(to p: CGPoint) async {
-        let from = agentPoint ?? mouse
-        let steps = max(1, Int(speed.glide * 60))
-        for i in 1...steps {
-            let t = Double(i) / Double(steps)
-            let e = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2   // ease-in-out
-            let q = CGPoint(x: from.x + (p.x - from.x) * e, y: from.y + (p.y - from.y) * e)
-            post(.mouseMoved, q, .left)
-            onCursor?(q, .move)
-            if steps > 1 { try? await Task.sleep(nanoseconds: UInt64(speed.glide / Double(steps) * 1e9)) }
-        }
+        onCursor?(dryRun ? agentPoint ?? mouse : mouse, .start)
+        post(.mouseMoved, p, .left)
+        onCursor?(p, .move)
+        // macOS takes a moment to register it. Going on before that, the next step found the pointer somewhere else and paused
+        // for the user, who hadn't touched it.
+        for _ in 0..<50 where !dryRun && hypot(mouse.x - p.x, mouse.y - p.y) > 2 { try? await Task.sleep(nanoseconds: 1_000_000) }
         agentPoint = p
     }
 

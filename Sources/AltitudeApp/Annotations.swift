@@ -109,7 +109,7 @@ struct AnnotationCanvas: View {
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
-            if let c = model.cursor { AgentCursor(pressed: model.cursorPress).position(x: c.x + 11, y: c.y + 14).animation(.interactiveSpring(duration: 0.08), value: c) }
+            if let c = model.cursor { AgentCursor(warp: c, moving: model.cursorMoving, pressed: model.cursorPress) }
         }
         .offset(x: -hover.origin.x, y: -hover.origin.y)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -199,37 +199,92 @@ struct DrawIn: ViewModifier {
     }
 }
 
-/// Daedalus's own pointer: a black arrow with a white outline, a little larger than the system one; a ring on clicks.
+/// Daedalus's own pointer: a rounded black triangle with a white edge that warps to where it goes (`CursorWarp`); a ring on clicks.
+/// Drawn in the canvas's own points. It redraws every frame only while it moves.
 struct AgentCursor: View {
-    var pressed: Bool
+    var warp: CursorWarp
+    var moving = false
+    var pressed = false
+    var at: Date? = nil   // a fixed moment, for pictures of it
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Circle().stroke(.white, lineWidth: 2).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 0.5))
-                .frame(width: 30, height: 30).offset(x: -15, y: -15)
-                .scaleEffect(pressed ? 1.3 : 0.6, anchor: .center).opacity(pressed ? 0.9 : 0)
+                .frame(width: 30, height: 30)
+                .scaleEffect(pressed ? 1.3 : 0.6).opacity(pressed ? 0.9 : 0)
                 .animation(.easeOut(duration: 0.25), value: pressed)
-            PointerShape().fill(Color(white: 0.04)).overlay(PointerShape().stroke(.white, style: StrokeStyle(lineWidth: 1.8, lineJoin: .round)))
-                .frame(width: 20, height: 29)
-                .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                .scaleEffect(pressed ? 0.88 : 1, anchor: .topLeading)
+                .offset(x: warp.target.x - 15, y: warp.target.y - 15)
+            TimelineView(.animation(paused: !moving)) { _ in
+                let now = at ?? Date(), p = warp.corners(at: now), r = warp.radii(at: now)
+                ZStack {
+                    CornersShape(points: p, radii: r.map { $0 + 1.4 }).fill(.white).shadow(color: .black.opacity(0.35), radius: 1.5, y: 1)
+                    CornersShape(points: p, radii: r).fill(.black)
+                }
+            }
         }
-        .frame(width: 24, height: 31, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
+    }
+
+    /// `--render-cursor <out.png>`: the warp in eight directions (rows: moments of it), to look at without running a task.
+    @MainActor static func writePNG(_ path: String) -> Bool {
+        let t0 = Date(timeIntervalSinceReferenceDate: 0)
+        let sheet = ZStack(alignment: .topLeading) {
+            Color(white: 0.8)
+            ForEach(0..<48, id: \.self) { i in
+                let a = Double(i % 8) * .pi / 4, c = CGPoint(x: CGFloat(i % 8) * 170 + 80, y: CGFloat(i / 8) * 170 + 80)
+                let w: CursorWarp = { var w = CursorWarp(at: CGPoint(x: c.x - cos(a) * 200, y: c.y - sin(a) * 200)); w.move(to: c, now: t0); return w }()
+                AgentCursor(warp: w, at: t0.addingTimeInterval([0.03, 0.045, 0.06, 0.08, 0.1, 0.15][i / 8]))
+            }
+        }.frame(width: 1360, height: 1020)
+        let r = ImageRenderer(content: sheet); r.scale = 1.5
+        guard let img = r.cgImage, let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
 }
 
-struct PointerShape: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let w = r.width, h = r.height
-        p.move(to: CGPoint(x: 0, y: 0))
-        p.addLine(to: CGPoint(x: 0, y: h * 0.8))
-        p.addLine(to: CGPoint(x: w * 0.3, y: h * 0.62))
-        p.addLine(to: CGPoint(x: w * 0.52, y: h))
-        p.addLine(to: CGPoint(x: w * 0.7, y: h * 0.92))
-        p.addLine(to: CGPoint(x: w * 0.48, y: h * 0.56))
-        p.addLine(to: CGPoint(x: w, y: h * 0.56))
-        p.closeSubpath()
-        return p
+/// A polygon with a dot of its own size at each corner, and edges that run smoothly from one dot to the next.
+struct CornersShape: Shape {
+    var points: [CGPoint], radii: [Double]
+    func path(in _: CGRect) -> Path {
+        var all = Path { $0.addLines(points); $0.closeSubpath() }.cgPath
+        for i in points.indices {
+            let j = (i + 1) % points.count, a = points[i], b = points[j], ra = radii[i], rb = radii[j]
+            all = all.union(CGPath(ellipseIn: CGRect(x: a.x - ra, y: a.y - ra, width: ra * 2, height: ra * 2), transform: nil))
+            let d = hypot(b.x - a.x, b.y - a.y)
+            guard d > abs(ra - rb) + 0.01 else { continue }   // one dot is inside the other
+            // The two lines that touch both dots.
+            let along = atan2(b.y - a.y, b.x - a.x), lean = acos((ra - rb) / d)
+            let edge = CGMutablePath()
+            edge.addLines(between: [(a, ra, along + lean), (b, rb, along + lean), (b, rb, along - lean), (a, ra, along - lean)]
+                .map { CGPoint(x: $0.0.x + cos($0.2) * $0.1, y: $0.0.y + sin($0.2) * $0.1) })
+            edge.closeSubpath()
+            all = all.union(edge)
+        }
+        return Path(all)
+    }
+}
+
+/// Hides the Mac's own arrow, which is always drawn above every window, while `AgentCursor` stands in for it. macOS lets only the app in
+/// front do that unless its connection to the window server says otherwise (looked up by name: without it, both show). It comes
+/// back by itself if Daedalus quits.
+@MainActor enum MacArrow {
+    private static var hidden = false
+    private static let allowed: Bool = {
+        typealias Main = @convention(c) () -> Int32
+        typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        guard let lib = dlopen(nil, RTLD_NOW), let main = dlsym(lib, "CGSMainConnectionID"), let set = dlsym(lib, "CGSSetConnectionProperty") else { return false }
+        let c = unsafeBitCast(main, to: Main.self)()
+        return unsafeBitCast(set, to: SetProperty.self)(c, c, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+    }()
+    static func hide(_ on: Bool) {
+        guard on != hidden, !on || allowed else { return }   // macOS counts hides and shows: they must pair up
+        hidden = on
+        if on { CGDisplayHideCursor(CGMainDisplayID()) } else { CGDisplayShowCursor(CGMainDisplayID()) }
+    }
+    /// macOS shows it again when Daedalus stops being the active app, as it does right after a request. A pair, so the count stays right.
+    static func keepHidden() {
+        guard hidden else { return }
+        CGDisplayShowCursor(CGMainDisplayID()); CGDisplayHideCursor(CGMainDisplayID())
     }
 }

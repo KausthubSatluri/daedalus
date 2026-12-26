@@ -22,7 +22,9 @@ final class AppModel: ObservableObject {
     @Published var annotations: [Annotation] = []
     @Published var textColor: Color = .white
     @Published var labelBackground: Color = .clear
-    @Published var cursor: CGPoint?
+    @Published var cursor: CursorWarp? { didSet { if (cursor == nil) != (oldValue == nil) { MacArrow.hide(cursor != nil); watchForUser() } } }
+    @Published var cursorMoving = false
+    private var cursorStops: DispatchWorkItem?
     @Published var cursorPress = false
     @Published var sessionTokens = 0
     @Published var lastFirstToken: Double?
@@ -244,9 +246,38 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// While the drawn cursor stands in for the Mac's arrow: the user moving the mouse brings theirs back at once.
+    private func watchForUser() {
+        cursorWatch?.invalidate(); cursorWatch = nil
+        guard cursor != nil else { return }
+        var away = 0, active = NSApp.isActive
+        cursorWatch = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let c = self.cursor, let m = CGEvent(source: nil)?.location else { return }
+                if active != NSApp.isActive { active.toggle(); MacArrow.keepHidden() }
+                away = hypot(m.x - c.target.x, m.y - c.target.y) > 8 ? away + 1 : 0
+                if away >= 2 { self.cursor = nil; self.cursorPress = false }   // twice: a move of our own may be on its way here
+            }
+        }
+    }
+    private var cursorWatch: Timer?
+
     func moveCursor(_ p: CGPoint, _ g: AltitudeCore.Gesture) {
-        guard !asleep, overlayVisible || working else { return }
-        cursor = p
+        guard overlayVisible || working else { return }   // also for a task started while asleep (typed, or by a coding agent)
+        if cursor == nil, g == .type || g == .key { return }   // the mouse is the user's meanwhile
+        if g == .start {   // the user may have moved the pointer since: set off from where it really is
+            if cursor.map({ hypot($0.target.x - p.x, $0.target.y - p.y) > 6 }) ?? true { cursor = CursorWarp(at: p) }
+            return
+        }
+        if cursor == nil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { cursor = CursorWarp(at: p) }
+        else if cursor?.target != p {
+            cursor?.move(to: p); cursorMoving = true
+            if g == .move { MacArrow.keepHidden() }
+            cursorStops?.cancel()
+            let stop = DispatchWorkItem { [weak self] in self?.cursorMoving = false }
+            cursorStops = stop
+            DispatchQueue.main.asyncAfter(deadline: .now() + CursorWarp.duration + 0.03, execute: stop)
+        }
         if g == .click || g == .doubleClick || g == .rightClick {
             cursorPress = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { self.cursorPress = false }

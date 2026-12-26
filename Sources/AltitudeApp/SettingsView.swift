@@ -31,7 +31,7 @@ struct GeneralSettings: View {
                     Text("Default").tag(ModelSpeed.default); Text("Fastest").tag(ModelSpeed.fastest)
                 }
                 Text("Applies next time you stop Daedalus. Fastest uses the fast provider and shorter replies.").font(.caption).foregroundStyle(.secondary)
-                Picker("Mouse speed", selection: $model.settings.actionSpeed) {
+                Picker("Typing speed", selection: $model.settings.actionSpeed) {
                     Text("Deliberate").tag(ActionSpeed.deliberate); Text("Balanced").tag(ActionSpeed.balanced); Text("Fast").tag(ActionSpeed.fast)
                 }
                 Picker("Drawings on screen", selection: $model.settings.drawings) {

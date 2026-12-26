@@ -15,6 +15,7 @@ struct AltitudeApp: App {
         if let i = a.firstIndex(of: "--render-logo"), i + 2 < a.count, let px = Int(a[i + 2]) {
             exit(AltitudeLogo.writePNG(a[i + 1], pixels: px) ? 0 : 1)
         }
+        if let i = a.firstIndex(of: "--render-cursor"), i + 1 < a.count { exit(AgentCursor.writePNG(a[i + 1]) ? 0 : 1) }
     }
 
     var body: some Scene {

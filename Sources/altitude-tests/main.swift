@@ -1617,5 +1617,23 @@ do {   // Scrolling: exact distances, never past the pane, and finding words wit
           && QuickCommand.parse("scroll up a little") == .scroll(5) && QuickCommand.parse("scroll down a little in the sidebar") == nil, "scroll: a little, however it's said")
 }
 
+// The drawn cursor: the body is at the target at once, the rear corner catches up, and it ends as the plain shape.
+do {
+    let t0 = Date(timeIntervalSinceReferenceDate: 0), to = CGPoint(x: 400, y: 300)
+    let rest = CursorWarp(at: to).corners(at: t0)
+    var w = CursorWarp(at: CGPoint(x: 100, y: 100)); w.move(to: to, now: t0)
+    func gap(_ p: [CGPoint], _ i: Int) -> Double { hypot(p[i].x - rest[i].x, p[i].y - rest[i].y) }
+    let early = w.corners(at: t0.addingTimeInterval(0.03)), late = w.corners(at: t0.addingTimeInterval(0.09))
+    check(gap(early, 0) > 100 && gap(early, 1) < 20 && gap(early, 3) < 20, "cursor: the body is there at once, the tip trails (\(early))")
+    check(gap(late, 0) < gap(early, 0) / 3 && w.corners(at: t0.addingTimeInterval(0.15)) == rest && !w.moving(at: t0.addingTimeInterval(0.15)), "cursor: the tip catches up and it's the plain shape again")
+    let before = w.corners(at: t0.addingTimeInterval(0.03))[0]
+    w.move(to: CGPoint(x: 500, y: 380), now: t0.addingTimeInterval(0.03))
+    let after = w.corners(at: t0.addingTimeInterval(0.03))[0]
+    check(hypot(before.x - after.x, before.y - after.y) < 15, "cursor: a move that interrupts another goes on from what is drawn")
+    let d = InputDriver(); d.dryRun = true
+    let began = Date(); await d.move(to: CGPoint(x: 10, y: 10)); await d.move(to: CGPoint(x: 900, y: 700))
+    check(Date().timeIntervalSince(began) < 0.02, "cursor: a move takes no time")
+}
+
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

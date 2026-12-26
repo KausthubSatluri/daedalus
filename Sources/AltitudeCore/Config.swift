@@ -90,8 +90,6 @@ public struct ProviderConfig: Codable, Hashable, Identifiable, Sendable {
 
 public enum ActionSpeed: String, Codable, CaseIterable, Sendable {
     case deliberate, balanced, fast
-    /// Seconds the visible cursor takes to glide to a target.
-    public var glide: Double { switch self { case .deliberate: 0.45; case .balanced: 0.18; case .fast: 0.04 } }
     /// Delay between typed characters.
     public var keyDelay: Double { switch self { case .deliberate: 0.03; case .balanced: 0.008; case .fast: 0 } }
 }
