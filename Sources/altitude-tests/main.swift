@@ -1222,6 +1222,10 @@ if CommandLine.arguments.contains("--no-screen") { print("skipping agent replays
     check(r.events.contains { $0.hasPrefix("done(") } && r.prompts[1].contains("click needs 2 numbers"), "invalid action: error fed back, retried once, then finishes")
     r = await replay([#"{"actions":[{"click":"here"}]}"#, #"{"actions":[{"click":[99999,1]}]}"#, done])
     check(r.events.contains { $0.contains("error(\"Stopped: the model kept sending actions") } && r.prompts.count == 2, "a second invalid reply stops with a clear message")
+    r = await replay([#"{"actions":[],"say":"It doesn't list an end date.","done":true}"#, #"{"actions":[],"say":"It ends on January 8.","done":true}"#])
+    check(!r.events.contains { $0.hasPrefix("say(") && $0.contains("end date") } && r.events.contains { $0.hasPrefix("done(") && $0.contains("January 8") } && r.prompts.count == 2 && r.prompts[1].contains("NOT said"), "a not-found answer isn't spoken; it looks further first")
+    r = await replay([#"{"actions":[],"say":"It doesn't list an end date.","done":true}"#, #"{"actions":[],"say":"I opened the row and Billing; it doesn't list one.","done":true}"#])
+    check(r.events.contains { $0.hasPrefix("done(") } && r.prompts.count == 2, "it doesn't go on for ever")
     r = await replay(["I opened it for you.", "It is open now."])
     check(r.events.contains { $0.contains("done(\"It is open now.") } && r.prompts.count == 2, "plain text twice is taken as the answer")
     r = await replay([#"{"say":"Which account should I use?","actions":[],"done":false}"#])
@@ -1615,6 +1619,27 @@ do {   // Scrolling: exact distances, never past the pane, and finding words wit
           && Agent.problem(["scroll": [10, 10]], width: 100, height: 100) != nil && Agent.scrollWords([10, 10, "-8"] as [Any]) == nil, "scroll: words or a number")
     check(["Scroll down a little bit.", "Scroll down just a little bit.", "Can you scroll a tiny bit down?"].allSatisfy { QuickCommand.parse($0) == .scroll(-5) }
           && QuickCommand.parse("scroll up a little") == .scroll(5) && QuickCommand.parse("scroll down a little in the sidebar") == nil, "scroll: a little, however it's said")
+}
+
+// Looking further before saying it isn't there (sentences from real requests).
+do {
+    for say in ["It doesn't list an end date—only that your Claude Duet credit resets Monday at 2:00 PM.", "No, it doesn't mention January 8 anywhere on the Usage page", "I don't see a Reports folder at the top level of Downloads.",
+        "There's no forecast shown, but at your current pace you'd hit 100% around Sunday.", "I couldn’t find Altitude's menu bar icon.", "The chat doesn't say which bill.", "I can't see the exact token count for this session."] { check(Thorough.missing(say), "not found: \(say)") }
+    for say in ["Your 2x holiday usage in Claude ends on January 3.", "Opened Messages.", "It's 72 degrees and sunny.", "The $500 weekly credit runs until January 8. It doesn't roll over.", "Dark mode isn't on.", "There's no meeting today.", "I didn't send it."] { check(!Thorough.missing(say), "an answer: \(say)") }
+    check(Thorough.offersToLook("I don't see it at the top level. Should I look inside the subfolders, like Work?") && Thorough.offersToLook("Do you want me to open the Speed chart to check?"), "offers to look")
+    check(!Thorough.offersToLook("Want me to send it?") && !Thorough.offersToLook("Should I delete these three files?") && !Thorough.offersToLook("Which icon opens its settings?"), "other questions stay questions")
+    let ask = "How long is this Claude duet credit going to be there?", no = "It doesn't list an end date, only that it resets Monday."
+    let left = Thorough.Unread(closed: ["This week", "Holiday usage", "Claude Duet credit"], hidden: ["Auto-reload off"])
+    let first = Thorough.push(say: no, request: ask, unread: left, offered: [], times: 0) ?? ""
+    check(first.contains("more inside: \"Claude Duet credit\", \"This week\"") && first.contains("Auto-reload off"), "sent back with the closest row first, and what was out of view")
+    check(Thorough.push(say: no, request: ask, unread: Thorough.Unread(), offered: [], times: 0) != nil, "sent back once even when nothing is known to be left")
+    check(Thorough.push(say: no, request: ask, unread: Thorough.Unread(closed: left.closed), offered: Set(left.closed), times: 1) == nil, "not sent back twice for the same rows")
+    check(Thorough.push(say: no, request: ask, unread: Thorough.Unread(closed: ["Credit details"]), offered: Set(left.closed), times: 1) != nil && Thorough.push(say: no, request: ask, unread: Thorough.Unread(closed: ["Credit details"]), offered: [], times: 3) == nil, "again for a new row about it, three times at most")
+    check(Thorough.push(say: "There's no meeting today.", request: "Do I have a meeting today?", unread: Thorough.Unread(closed: ["Other calendars"]), offered: [], times: 0) == nil, "a plain no stands when nothing about it is unread")
+    check(Thorough.push(say: "It ends January 8.", request: ask, unread: left, offered: [], times: 0) == nil, "an answer goes straight out")
+    let yes = kCFBooleanTrue!, shut = kCFBooleanFalse!, null = NSNull()
+    check(UIElements.closed("button", expanded: shut, value: null) && !UIElements.closed("button", expanded: yes, value: null) && !UIElements.closed("button", expanded: null, value: null) && !UIElements.closed("popup", expanded: shut, value: null), "closed: rows that fold out, not dropdowns")
+    if case .one(let e, _) = PlanAhead.pick("Claude Duet credit", in: [UIElement(role: "button", label: "Claude Duet credit = \"closed\"", frame: CGRect(x: 0, y: 0, width: 90, height: 20))], known: []) { check(e.role == "button", "closed: found by its name") } else { check(false, "closed: found by its name") }
 }
 
 // The drawn cursor: the body is at the target at once, the rear corner catches up, and it ends as the plain shape.

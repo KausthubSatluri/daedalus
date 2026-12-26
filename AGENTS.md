@@ -26,7 +26,7 @@ Goal: as fast and reliable as doing it by hand. The user notices every extra sec
 ```sh
 scripts/bootstrap.sh                          # only if vendor/ is missing (it downloads: ask first)
 swift build                                   # debug build
-swift run altitude-tests                      # unit tests; all must pass (693 at the time of writing)
+swift run altitude-tests                      # unit tests; all must pass (723 at the time of writing)
 scripts/build-app.sh                          # release build, signs it, replaces ~/Applications/Daedalus.app
 ```
 After `build-app.sh`, restart the app so the user gets the change:
@@ -111,6 +111,7 @@ The app was renamed, but these keep the old name on purpose:
    `PlanAhead.swift` lets one reply hold a whole sequence (`menu`, `next`, `expect`): each is checked on screen without the
    model, and a mismatch stops the batch. Controls with consequences (send, delete, buy) are never pressed unseen.
    `scripts/compare-plan.sh` times it against the old prompt (`ALTITUDE_PLAN_AHEAD=0`).
+   `Thorough.swift` holds back "it doesn't say" and "should I look?": what is still closed, scrolled away or unread goes to the model first, three times at most.
 5. `Input.swift` does mouse, keys and windows; `UIElements.swift` reads elements through Accessibility; `Screen.swift` captures.
 6. `Antigravity.swift` runs any number of requests at once on one `agy acp` process, started at the wake word (design and timings:
    `docs/parallel.md`). `CLIModels.swift` keeps a `claude` process warm. The user runs Gemini Helium (low) through the Antigravity CLI, by choice: don't
@@ -139,6 +140,10 @@ tests, including similar phrases that must *not* match, and return what really h
 - Dictated text is typed exactly, never with a signature. Only lasting preferences go in memory, never one-off requests.
 
 **Seeing**
+- "It isn't there" is only as good as the list the model was given. Claude's whole settings window was missing from it (its container has no height), so a row that opens
+  looked like plain text and the date inside it was never found. When it gives up, compare the control count in the log (`14 controls`: only menu bar icons) with `dae look`.
+- Chromium apps answer "not expanded" for every button. Only those that also name the attribute fold out (`UIElements.foldsOut`).
+- An answer that something wasn't found isn't kept as a fact: it was repeated as one when the user asked again.
 - Screenshots are 1512 px wide: 1024 missed more small text, 1800 was slower and no better. (An old saved 1024 loads as 1512.)
 - Frozen system widgets can make Accessibility calls hang. Keep the timeouts and the cached list of menu bar owners.
 

@@ -218,10 +218,10 @@ public enum UIElements {
         while i < queue.count, out.count < max, Date() < deadline {
             let (el, depth, clip) = queue[i]; i += 1
             let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
-                         "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXSelectedAttribute] as CFArray
+                         "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXSelectedAttribute, "AXExpanded"] as CFArray
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(el, names, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let v = values as? [AnyObject], v.count == 10 else { continue }
+                  let v = values as? [AnyObject], v.count == 11 else { continue }
             func str(_ x: AnyObject) -> String? { (x as? String).flatMap { $0.isEmpty ? nil : $0 } }
             let role = str(v[0]) ?? "", sub = str(v[1]) ?? ""
             var f = CGRect.null
@@ -232,7 +232,8 @@ public enum UIElements {
             }
             // Off-screen parts of a long page: skip the branch (its children are off-screen too, mostly).
             let visible = role == "AXMenu" ? screen : clip
-            if !f.isNull, depth > 1, !f.intersects(visible) { continue }
+            // A container without a height of its own can still hold a whole dialog (Claude's settings: every button in it was missing).
+            if !f.isNull, f.width > 0, f.height > 0, depth > 1, !f.intersects(visible) { continue }
             // Short labels (sidebar folders in Obsidian, Finder's file names, web list items) are often plain text
             // in a clickable group, with no button role: list them as "text" so they can be pressed too.
             let shortText = role == "AXStaticText" ? str(v[4]).flatMap { t in t.count >= 2 && t.count <= 40 && !t.contains("\n") ? t : nil } : nil
@@ -257,6 +258,7 @@ public enum UIElements {
                 var state = ""
                 if ["checkbox", "option", "switch"].contains(kind), let n = v[4] as? NSNumber { state = [" = \"off\"", " = \"on\"", " = \"mixed\""][Swift.min(2, Swift.max(0, n.intValue))] }
                 else if ["row", "tab", "button", "option"].contains(kind), (v[9] as? Bool) == true { state = " = \"selected\"" }
+                if state.isEmpty, closed(kind, expanded: v[10], value: v[4]), foldsOut(el, kind) { state = " = \"closed\"" }
                 if !label.isEmpty || ["field", "search", "text area"].contains(kind) {
                     out.append(UIElement(role: kind, label: String(label.prefix(50)) + state, frame: f))
                 }
@@ -390,6 +392,20 @@ public enum UIElements {
             queue += (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
         }
         return ""
+    }
+
+    /// A row or button that folds out where it stands, and hasn't. Not menus and dropdowns: those are always closed.
+    public static func closed(_ kind: String, expanded: AnyObject, value: AnyObject) -> Bool {
+        guard ["button", "link", "disclosure", "heading", "row", "tab"].contains(kind) else { return false }
+        if CFGetTypeID(expanded) == CFBooleanGetTypeID() { return (expanded as? Bool) == false }
+        return kind == "disclosure" && (value as? NSNumber)?.intValue == 0
+    }
+
+    /// Claude, Chrome and other Chromium apps say "not expanded" for every button, also one with nothing to fold out: only the real ones name the attribute.
+    static func foldsOut(_ el: AXUIElement, _ kind: String) -> Bool {
+        if kind == "disclosure" { return true }
+        var n: CFArray?
+        return AXUIElementCopyAttributeNames(el, &n) == .success && (n as? [String])?.contains("AXExpanded") == true
     }
 
     static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {

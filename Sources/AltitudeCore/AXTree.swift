@@ -10,6 +10,7 @@ public final class AXTree: @unchecked Sendable {
         public let id: Int, role: String, label: String, value: String, depth: Int
         public let frame: CGRect
         public let disabled: Bool, focused: Bool, selected: Bool
+        public var closed = false       // folds out, and hasn't
         let element: AXUIElement
         var limit = 160
 
@@ -21,6 +22,7 @@ public final class AXTree: @unchecked Sendable {
             if disabled { s += " disabled" }
             if focused { s += " focused" }
             if selected { s += " selected" }
+            if closed { s += " closed" }
             return s
         }
     }
@@ -61,7 +63,7 @@ public final class AXTree: @unchecked Sendable {
     static let fields: Set<String> = ["field", "search", "text area", "combo", "date", "time"]
 
     private static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, "AXPlaceholderValue",
-                                kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute, kAXHelpAttribute]
+                                kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute, kAXHelpAttribute, "AXExpanded"]
 
     /// The windows Accessibility gives for an app, the one in use first.
     static func windows(_ pid: pid_t) -> [AXUIElement] {
@@ -115,6 +117,7 @@ public final class AXTree: @unchecked Sendable {
         for i in l.items {
             let words = i.value.isEmpty ? i.label : i.label.isEmpty || i.value.hasPrefix(i.label) ? i.value : "\(i.label): \(i.value)"
             if words.isEmpty || lines.last == words { continue }
+            if i.closed { lines.append(words + " (closed: more inside)"); last = i; continue }
             if i.selected, i.role != "text" { lines.append(words + " (selected)"); last = i; continue }
             // A paragraph comes in pieces, split at every link: put them back on one line.
             if let p = last, ["text", "link"].contains(p.role), ["text", "link"].contains(i.role), !p.frame.isNull, !i.frame.isNull, i.frame.minY < p.frame.maxY - 3, i.frame.maxY > p.frame.maxY - 8, !lines.isEmpty {
@@ -187,8 +190,9 @@ public final class AXTree: @unchecked Sendable {
                 // A table's cells are fields too: the row already says what they hold. One being edited is listed.
                 let fixed = kind == "field" && label.isEmpty && !value.isEmpty && (v[10] as? Bool) != true && " · \(parentLabel) · ".contains(" · \(value) · ")
                 if !repeats, !empty, !fixed {
-                    let item = Item(id: number(el), role: kind, label: label, value: value, depth: depth, frame: f,
+                    var item = Item(id: number(el), role: kind, label: label, value: value, depth: depth, frame: f,
                                     disabled: (v[9] as? Bool) == false && !text && kind != "row", focused: (v[10] as? Bool) == true && !text, selected: (v[11] as? Bool) == true, element: el, limit: textLimit)
+                    item.closed = UIElements.closed(kind, expanded: v[13], value: v[4]) && UIElements.foldsOut(el, kind)
                     lock.withLock { seen[item.id] = item }
                     out.append(item)
                 }
