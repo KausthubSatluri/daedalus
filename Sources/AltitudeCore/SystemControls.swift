@@ -270,6 +270,66 @@ public final class SystemControls: @unchecked Sendable {
                 "full": "\(shown) fills the screen.", "center": "Centered \(shown)."][p.rawValue]
     }
 
+    /// A window that starts at the top and touches a side, but stops a Dock's height above the bottom: the same window reaching all the way down.
+    public static func stretched(_ w: CGRect, in a: CGRect) -> CGRect {
+        let short = a.maxY - w.maxY
+        guard abs(w.minY - a.minY) < 6, abs(w.minX - a.minX) < 6 || abs(w.maxX - a.maxX) < 6, w.width > a.width / 3, (20...140).contains(short) else { return w }
+        return CGRect(x: w.minX, y: w.minY, width: w.width, height: w.height + short)
+    }
+    /// Every window on screen, of every app, with its place.
+    private static func windowsOnScreen() -> [(window: AXUIElement, frame: CGRect)] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let shown = Set(list.filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+        return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && shown.contains($0.processIdentifier) && $0.processIdentifier != getpid() }.flatMap { (app: NSRunningApplication) -> [(window: AXUIElement, frame: CGRect)] in
+            let ax = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(ax, 0.4)
+            return ((UIElements.attr(ax, kAXWindowsAttribute) as? [AXUIElement]) ?? []).compactMap { (w: AXUIElement) -> (window: AXUIElement, frame: CGRect)? in
+                guard UIElements.attr(w, "AXFullScreen") as? Bool != true, UIElements.attr(w, kAXMinimizedAttribute) as? Bool != true else { return nil }
+                return UIElements.frame(w).map { (w, $0) }
+            }
+        }
+    }
+    /// Puts windows back to `before`, reaching the bottom where they stopped short. Nothing comes to the front.
+    @MainActor private static func refill(_ before: [(window: AXUIElement, frame: CGRect)]) {
+        for (w, was) in before {
+            guard let screen = NSScreen.screens.max(by: { usable($0).intersection(was).area < usable($1).intersection(was).area }), let now = UIElements.frame(w) else { continue }
+            var to = stretched(was, in: usable(screen))
+            guard abs(now.minX - to.minX) > 3 || abs(now.minY - to.minY) > 3 || abs(now.width - to.width) > 3 || abs(now.height - to.height) > 3,
+                  let pos = AXValueCreate(.cgPoint, &to.origin), let size = AXValueCreate(.cgSize, &to.size) else { continue }
+            AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, pos)
+            AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, size)
+        }
+    }
+
+    /// macOS 27 sometimes keeps space for a Dock that is hidden, so windows stop short of the bottom edge. Turning auto-hide
+    /// over and back (what option+cmd+D twice does) makes it measure again; then the window in front takes the freed space.
+    /// The Dock showing for a moment also shortens the windows on its screen, and macOS leaves them so: they are put back.
+    @MainActor private func fixDock() async -> String? {
+        let lib = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        guard let hides = Self.symbol(lib, "CoreDockGetAutoHideEnabled", (@convention(c) () -> UInt8).self),
+              let hide = Self.symbol(lib, "CoreDockSetAutoHideEnabled", (@convention(c) (UInt8) -> Void).self) else { return nil }
+        func areas() -> [CGRect] { NSScreen.screens.map(\.visibleFrame) }
+        func gap() -> Bool { NSScreen.screens.contains { $0.visibleFrame.minY - $0.frame.minY > 5 || $0.frame.width - $0.visibleFrame.width > 5 } }
+        func wait(_ seconds: Double, until ok: () -> Bool) async {
+            let end = Date() + seconds
+            while !ok(), Date() < end { try? await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        let was = hides() != 0, before = areas(), windows = Self.windowsOnScreen()
+        hide(was ? 0 : 1)
+        await wait(1) { (hides() != 0) != was && areas() != before }
+        try? await Task.sleep(nanoseconds: 250_000_000)   // switched back mid-slide, the Dock may not measure again
+        hide(was ? 1 : 0)
+        await wait(2) { (hides() != 0) == was && (was ? !gap() : areas() == before) }
+        guard (hides() != 0) == was else { return "The Dock didn't switch back: press option, command, D." }
+        if was, gap() { return "I reset the Dock, but the gap is still there." }
+        // Twice: a window still sliding from the Dock's move takes only part of the first.
+        for _ in 0..<2 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            Self.refill(windows)
+        }
+        return "Reset the Dock. " + (await place(.full, nil, screen: nil) ?? "There's no window in front to fill.")
+    }
+
     // MARK: Timers and sleep
 
     /// Finished before the Mac is put to sleep: the app turns the microphone off.
@@ -426,6 +486,7 @@ public final class SystemControls: @unchecked Sendable {
             return [.play: "Playing.", .pause: "Paused.", .next: "Next one.", .previous: "Went back one."][m]
         case .place(let p, let app): return await place(p, app, screen: nil)
         case .toScreen(let s, let app): return await place(.center, app, screen: s)
+        case .fixDock: return await fixDock()
         case .hideOthers:
             guard let front = InputDriver.appInFront() else { return nil }
             let others = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0 != front && $0.processIdentifier != getpid() && !$0.isHidden }

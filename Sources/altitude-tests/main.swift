@@ -1413,6 +1413,7 @@ do {
         ("make it full size", .place(.full, app: nil)), ("maximize this window", .place(.full, app: nil)), ("make this fill the screen", .place(.full, app: nil)), ("center it", .place(.center, app: nil)),
         ("move this to my monitor", .toScreen("monitor", app: nil)), ("move Spotify to the other screen", .toScreen("other", app: "spotify")), ("send this window to my laptop", .toScreen("laptop", app: nil)),
         ("Mission Control.", .missionControl(nil)), ("toggle mission control", .missionControl(nil)), ("Can you open mission control?", .missionControl(true)), ("Go to Mission Control", .missionControl(true)), ("show all my windows", .missionControl(true)), ("close mission control", .missionControl(false)), ("exit Mission Control", .missionControl(false)),
+        ("Dock.", .fixDock), ("Daedalus, dock", .fixDock), ("Doc.", .fixDock), ("fix the dock", .fixDock), ("fix the dock gap", .fixDock),
         ("hide everything else", .hideOthers), ("bring everything back", .unhide), ("show the desktop", .showDesktop),
         ("What's my battery at?", .fact(.battery)), ("how much battery do I have left", .fact(.battery)), ("what time is it?", .fact(.time)), ("what's the date today", .fact(.date)), ("what wifi am I on", .fact(.wifi)), ("how much storage do I have left?", .fact(.storage)),
         ("Set a 10 minute timer.", .timer(600, label: nil)), ("set a timer for an hour and a half", .timer(5400, label: nil)), ("set a timer for 1 minute and 30 seconds", .timer(90, label: nil)), ("set a ten-minute timer", .timer(600, label: nil)), ("half hour timer", .timer(1800, label: nil)),
@@ -1507,6 +1508,10 @@ do {
     let list = [("MacBook Pro Speakers", true, false, false), ("Kausthub’s AirPods", false, true, false), ("LF27T35", false, false, true)].map { (name: $0.0, builtIn: $0.1, wireless: $0.2, display: $0.3) }
     check(SystemControls.pick("speakers", from: list) == 0 && SystemControls.pick("airpods", from: list) == 1 && SystemControls.pick("headphones", from: list) == 1 && SystemControls.pick("monitor speakers", from: list) == 2 && SystemControls.pick("headphones", from: [list[0]]) == nil, "instant: which sound device")
     let a = CGRect(x: 0, y: 30, width: 1000, height: 800)
+    let screen9 = CGRect(x: 46, y: 1119, width: 1800, height: 1130)
+    func low(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGFloat { SystemControls.stretched(CGRect(x: x, y: y, width: w, height: h), in: screen9).height }
+    check(low(46, 1119, 1800, 1056) == 1130 && low(946, 1119, 900, 1056) == 1130, "dock gap: full and half windows reach the bottom")
+    check(low(46, 1119, 1800, 1130) == 1130 && low(300, 1119, 900, 1056) == 1056 && low(46, 1119, 1800, 565) == 565 && low(46, 1300, 1800, 800) == 800, "dock gap: other windows keep their size")
     check(SystemControls.rect(.right, in: a, size: .zero) == CGRect(x: 500, y: 30, width: 500, height: 800) && SystemControls.rect(.center, in: a, size: CGSize(width: 400, height: 2000)) == CGRect(x: 300, y: 30, width: 400, height: 800), "instant: window places")
     check(Agent.problem(["system": "volume 25%"], width: 10, height: 10) == nil && Agent.problem(["system": "make coffee"], width: 10, height: 10) != nil, "instant: the model can use them too")
 }
@@ -1527,6 +1532,9 @@ do {
     for t in ["", "That was a good day.", "Dallas is nice.", "The deadline is today.", "Dad loves us.", "Did Alice call?", "Day to day sales.", "I read about the myth of Daedalus yesterday and it was great.", "Details.", "It's a dead lead.", "Doodles."] { check(WakeWord.called(t) == nil, "wake: not for \(t) (\(WakeWord.called(t) ?? ""))") }
     for t in ["Go to sleep.", "You can go to sleep", "How much sleep did I get?", "Search for sleep music", "Play sleep sounds", "Sleep in 20 minutes", "Don't let my Mac sleep", "Let my Mac sleep", "Set a sleep timer", "Open sleep settings", "I need to sleep"] {
         check(SystemCommand.parse(t) != .sleep, "doesn't put the Mac to sleep: \(t)")
+    }
+    for t in ["Dock this window to the left", "Hide the dock", "Open dock settings", "Open my doc", "New doc", "Docs", "Add Zen to the dock", "What's in my dock?", "Duck", "Doctor"] {
+        check(SystemCommand.parse(t) != .fixDock, "doesn't reset the Dock: \(t)")
     }
     check(WakeWord.isDismissal("Go to sleep.") && !WakeWord.isDismissal("Sleep.") && !WakeWord.isDismissal("Put my Mac to sleep."), "going to sleep: Daedalus or the Mac")
     for t in ["Dismissed.", "dismissed", "Daedalus, dismissed.", "Dismissed, Daedalus.", "You’re dismissed.", "Your dismissed.", "Okay, dismissed.", "Thank you, you're dismissed.", "You are dismissed.", "You're dismissed", "Okay, you are dismissed.", "Daedalus, you are dismissed.", "You are dismissed, Daedalus.", "Go to sleep."] { check(WakeWord.isDismissal(t), "dismiss: \(t)") }
