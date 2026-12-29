@@ -13,6 +13,63 @@ if CommandLine.arguments.dropFirst().first == "bench" {
     exit(0)
 }
 
+// `altitude-tests mic`: opens the microphone, then changes its sample rate and makes opening it fail the way it did after a sleep, and checks
+// sound still arrives. Puts the rate back. A real sleep has to be tried by hand: look for "microphone reopened" in the log.
+if CommandLine.arguments.dropFirst().first == "mic" {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    func at(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress { .init(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0) }
+    func get<T>(_ o: AudioObjectID, _ s: AudioObjectPropertySelector, _ start: T) -> T {
+        var a = at(s), v = start, size = UInt32(MemoryLayout<T>.size)
+        _ = withUnsafeMutablePointer(to: &v) { AudioObjectGetPropertyData(o, &a, 0, nil, &size, $0) }; return v
+    }
+    func set<T>(_ o: AudioObjectID, _ s: AudioObjectPropertySelector, _ value: T) {
+        var a = at(s), v = value
+        let e = withUnsafePointer(to: &v) { AudioObjectSetPropertyData(o, &a, 0, nil, UInt32(MemoryLayout<T>.size), $0) }
+        if e != 0 { print("couldn't set \(o): \(e)") }
+    }
+    func name(_ d: AudioDeviceID) -> String { var a = at(kAudioObjectPropertyName), v: Unmanaged<CFString>?, size = UInt32(8); AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v); return v.map { $0.takeRetainedValue() as String } ?? "?" }
+    let usual = get(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0)), usualRate = get(usual, kAudioDevicePropertyNominalSampleRate, 0.0)
+    final class Count: @unchecked Sendable { let lock = NSLock(); var n = 0; var value: Int { lock.withLock { n } } }
+    let heard = Count(), reopened = Count()
+    let l = Listener(whisper: try Whisper(model: URL(fileURLWithPath: "vendor/models/ggml-base.en-q5_1.bin")))
+    l.onLevel = { _ in heard.lock.withLock { heard.n += 1 } }
+    l.onRestart = { why in reopened.lock.withLock { reopened.n += 1 }; print("  reopened:", why ?? "ok") }
+    /// Sound still arrives a second after the change, or comes back within 10 s.
+    func arriving(_ what: String) async -> Bool {
+        try? await Task.sleep(for: .seconds(1.2))
+        let t0 = Date(), before = heard.value
+        while heard.value < before + 5, Date().timeIntervalSince(t0) < 10 { try? await Task.sleep(for: .milliseconds(50)) }
+        let fine = heard.value >= before + 5, d = get(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
+        print("\(what): \(name(d)), \(Int(get(d, kAudioDevicePropertyNominalSampleRate, 0.0))) Hz: \(fine ? "hears" : "DEAF")"); return fine
+    }
+    try l.start()
+    var ok = await arriving("start")
+    let odd = usualRate == 44100 ? 48000.0 : 44100
+    set(usual, kAudioDevicePropertyNominalSampleRate, odd); ok = await arriving("other rate") && ok
+    set(usual, kAudioDevicePropertyNominalSampleRate, usualRate); ok = await arriving("as it was") && ok
+    for r in [odd, usualRate] {   // changed while closed: the connection made before remembers the old rate
+        l.stop(); set(usual, kAudioDevicePropertyNominalSampleRate, r); try? await Task.sleep(for: .seconds(0.3))
+        try l.start(); ok = await arriving("changed while closed") && ok
+    }
+    // A connection that fails the way it did after a sleep: an Objective-C exception, three times in a row. It used to end the app.
+    for asleep in [false, true] {
+        var left = 3
+        l.opening = { if left > 0 { left -= 1; NSException(name: .init("com.apple.coreaudio.avfaudio"), reason: "required condition is false (test)").raise() } }
+        if asleep { l.stop(); try l.start(keepTrying: true) } else { l.reopen() }
+        ok = await arriving("failed three times" + (asleep ? " on starting" : "")) && left == 0 && ok
+    }
+    // While the Mac sleeps it's off, whatever happens, and it comes back after.
+    l.pause(); l.reopen(); l.stop(); try l.start(keepTrying: true); try? await Task.sleep(for: .seconds(0.3))
+    let quiet = heard.value; try? await Task.sleep(for: .seconds(2))
+    print("paused: \(heard.value == quiet ? "hears nothing" : "STILL LISTENING")"); ok = heard.value == quiet && ok
+    l.resume(); ok = await arriving("resumed") && ok
+    // One that keeps failing stays stopped once it's stopped.
+    l.opening = { NSException(name: .genericException, reason: "test").raise() }; l.reopen(); l.stop(); l.opening = nil
+    let n = heard.value; try? await Task.sleep(for: .seconds(1.5))
+    if heard.value != n || l.running { print("still listening after stop"); ok = false }
+    print("reopened \(reopened.value) times;", ok ? "ok" : "FAILED: deaf after a change"); exit(ok ? 0 : 1)
+}
+
 // `altitude-tests cli <n> [provider] [model]`: n back-to-back calls to a CLI provider, timed.
 if CommandLine.arguments.dropFirst().first == "cli" {
     let args = Array(CommandLine.arguments.dropFirst(2))
@@ -1360,7 +1417,8 @@ do {
         ("What's my battery at?", .fact(.battery)), ("how much battery do I have left", .fact(.battery)), ("what time is it?", .fact(.time)), ("what's the date today", .fact(.date)), ("what wifi am I on", .fact(.wifi)), ("how much storage do I have left?", .fact(.storage)),
         ("Set a 10 minute timer.", .timer(600, label: nil)), ("set a timer for an hour and a half", .timer(5400, label: nil)), ("set a timer for 1 minute and 30 seconds", .timer(90, label: nil)), ("set a ten-minute timer", .timer(600, label: nil)), ("half hour timer", .timer(1800, label: nil)),
         ("remind me in 20 minutes to check the oven", .timer(1200, label: "check the oven")), ("cancel the timer", .cancelTimers), ("how much time is left on the timer", .timersLeft),
-        ("take a screenshot", .screenshot(clipboard: false)), ("copy a screenshot to my clipboard", .screenshot(clipboard: true)), ("lock my screen", .lock), ("turn off the display", .displayOff),
+        ("take a screenshot", .screenshot(clipboard: false)), ("copy a screenshot to my clipboard", .screenshot(clipboard: true)), ("lock my screen", .lock), ("turn off the display", .displayOff), ("put the screen to sleep", .displayOff),
+        ("Sleep.", .sleep), ("Put my Mac to sleep.", .sleep), ("put the computer to sleep now", .sleep), ("sleep my laptop", .sleep),
         ("keep my Mac awake for an hour", .awake(3600)), ("keep my Mac awake", .awake(nil)), ("let my mac sleep", .allowSleep), ("open Downloads", .folder("downloads")), ("open my documents folder", .folder("documents")),
         ("Scroll through it slowly.", .creep(down: true)), ("keep scrolling down this very, very slowly", .creep(down: true)), ("Okay, keep scrolling slowly.", .creep(down: true)), ("scroll up slowly", .creep(down: false)), ("a bit faster", .creepSpeed(1.6)),
         ("what's 18% of 64?", .answer("18% of 64 is 11.52.")), ("what's 12 times 7", .answer("That's 84.")), ("What is 1,200 divided by 8?", .answer("That's 150.")), ("2 plus 3 times 4", .answer("That's 14.")), ("what's a 20% tip on $45", .answer("20% of $45 is $9.")),
@@ -1467,6 +1525,10 @@ do {
     for t in ["Daedalus", "Daedalus.", "Hey Daedalus.", "Heydaedalus.", "Daydaedalus", "Ddalus", "DeeDilus", "Dee-da-lus", "Day da lus.", "\"Daedalus\"", "Wake up, Daedalus.", "Daedalus, wake up."] { check(WakeWord.called(t) == "", "wake: \(t) (\(WakeWord.called(t) ?? "nil"))") }
     check(WakeWord.called("Daedalus, pause the music.") == "pause the music." && WakeWord.called("Hey Daedalus open Zen") == "open Zen", "wake: with a request")
     for t in ["", "That was a good day.", "Dallas is nice.", "The deadline is today.", "Dad loves us.", "Did Alice call?", "Day to day sales.", "I read about the myth of Daedalus yesterday and it was great.", "Details.", "It's a dead lead.", "Doodles."] { check(WakeWord.called(t) == nil, "wake: not for \(t) (\(WakeWord.called(t) ?? ""))") }
+    for t in ["Go to sleep.", "You can go to sleep", "How much sleep did I get?", "Search for sleep music", "Play sleep sounds", "Sleep in 20 minutes", "Don't let my Mac sleep", "Let my Mac sleep", "Set a sleep timer", "Open sleep settings", "I need to sleep"] {
+        check(SystemCommand.parse(t) != .sleep, "doesn't put the Mac to sleep: \(t)")
+    }
+    check(WakeWord.isDismissal("Go to sleep.") && !WakeWord.isDismissal("Sleep.") && !WakeWord.isDismissal("Put my Mac to sleep."), "going to sleep: Daedalus or the Mac")
     for t in ["Dismissed.", "dismissed", "Daedalus, dismissed.", "Dismissed, Daedalus.", "You’re dismissed.", "Your dismissed.", "Okay, dismissed.", "Thank you, you're dismissed.", "You are dismissed.", "You're dismissed", "Okay, you are dismissed.", "Daedalus, you are dismissed.", "You are dismissed, Daedalus.", "Go to sleep."] { check(WakeWord.isDismissal(t), "dismiss: \(t)") }
     for t in ["The case was dismissed.", "Dismiss the popup.", "Dismiss.", "She dismissed it.", "Class dismissed early today", "Search for dismissed lawsuits", "When are you dismissed from class?", "Let my Mac go to sleep.", ""] { check(!WakeWord.isDismissal(t), "dismiss: not for \(t)") }
 }

@@ -24,7 +24,7 @@ public enum SystemCommand: Equatable, Sendable {
     case answer(String)                     // worked out while reading it: math, conversions
     case timer(Int, label: String?), cancelTimers, timersLeft
     case screenshot(clipboard: Bool)
-    case lock, displayOff
+    case lock, displayOff, sleep
     case awake(Int?), allowSleep            // seconds, nil: until told otherwise
     case folder(String)
     case creep(down: Bool), creepSpeed(Double)
@@ -115,6 +115,9 @@ public enum SystemCommand: Equatable, Sendable {
         if match(#"hide (?:everything else|(?:all )?(?:the |my )?other (?:apps|windows)|everything but this|everything except this)"#, t) != nil { return .hideOthers }
         if match(#"(?:unhide|show) (?:everything|all(?: my| the)?(?: other)? apps)(?: again)?|bring (?:everything|(?:the |my )?other (?:apps|windows)) back|bring back (?:everything|(?:the |my )?other (?:apps|windows))"#, t) != nil { return .unhide }
         if match(#"lock (?:my |the )?(?:screen|mac|computer|laptop)"#, t) != nil { return .lock }
+        // "Go to sleep" alone is for Daedalus (`WakeWord.isDismissal`).
+        let mac = #"(?:my |the |this )?(?:mac|macbook|computer|laptop)"#
+        if match("sleep(?: \(mac))?(?: now)?|(?:put|send) (?:\(mac)|it) to sleep(?: now)?|make \(mac) (?:go to )?sleep(?: now)?|\(mac) (?:go to )?sleep", t) != nil { return .sleep }
         if match(#"turn (?:off )?(?:my |the )?(?:screen|display|displays|screens)(?: off)?|put (?:my |the )?(?:screen|display) to sleep|sleep (?:my |the )?(?:screen|display)"#, t) != nil, t.contains("off") || t.contains("sleep") { return .displayOff }
         return nil
     }

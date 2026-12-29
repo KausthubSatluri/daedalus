@@ -1,4 +1,6 @@
+import AppKit
 import AVFoundation
+import CCatch
 import CSherpa
 import CWhisper
 import Foundation
@@ -197,7 +199,7 @@ public final class Listener: @unchecked Sendable {
     public var silence = Listener.defaultSilence
     public static let maxTurn = 16000 * 90   // samples: a safety cap, far past any spoken instruction
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private let whisper: Whisper
     private let queue = DispatchQueue(label: "altitude.stt")
     private let partialQueue = DispatchQueue(label: "altitude.stt.partial", qos: .userInitiated)
@@ -209,7 +211,6 @@ public final class Listener: @unchecked Sendable {
     /// The one before it, when it said something else.
     private var otherDraft = ""
     private var utterance = 0
-    private var converter: AVAudioConverter?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
     private var segment: [Float] = []
     private var speaking = false
@@ -293,39 +294,103 @@ public final class Listener: @unchecked Sendable {
         AVCaptureDevice.requestAccess(for: .audio, completionHandler: done)
     }
 
-    public func start() throws {
+    /// Opens the microphone. `keepTrying`: if it isn't ready, no error; it's tried again until it is.
+    public func start(keepTrying: Bool = false) throws {
         guard !running else { return }
-        // Without an input device the tap below raises an Objective-C exception, which Swift can't catch.
-        guard AVCaptureDevice.default(for: .audio) != nil else { throw ProviderError(message: "no microphone found. Connect one, or click Daedalus to type") }
-        let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
-        guard fmt.sampleRate > 0, fmt.channelCount > 0 else { throw ProviderError(message: "the microphone isn't available. Click Daedalus to type") }
-        converter = AVAudioConverter(from: fmt, to: target)
-        input.installTap(onBus: 0, bufferSize: 1600, format: fmt) { [weak self] buf, when in self?.ingest(buf, when) }
-        engine.prepare()
-        try engine.start()
-        running = true
-        if changes == nil {   // AirPods connected, the Mac woke up...: macOS stops the engine, and a listener that only waits would stay deaf
-            changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.restart() }
+        if paused { running = true } else { do { try open(); running = true } catch {
+            close()
+            guard keepTrying else { throw error }
+            running = true; failed(error)
+        } }
+        if wakes.isEmpty {   // the engine can say it's running after a sleep and hear nothing
+            let center = NSWorkspace.shared.notificationCenter
+            wakes = [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification].map {
+                center.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
+                    for s in [2.0, 10] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.reopenIfDeaf() } }
+                }
             }
         }
     }
-    private var changes: NSObjectProtocol?
-    deinit { if let changes { NotificationCenter.default.removeObserver(changes) } }
 
-    /// Opens the microphone again after the sound hardware changed.
-    public func restart() {
-        guard running, !engine.isRunning else { return }
-        stop()
-        do { try start(); onRestart?(nil) } catch { onRestart?(error.localizedDescription) }
+    /// Always a new engine: one made before the Mac slept can keep the old microphone's format, and then the tap raises an Objective-C exception,
+    /// which Swift can't catch: it ended the app after nearly every sleep. The same happens without an input device.
+    private func open() throws {
+        guard AVCaptureDevice.default(for: .audio) != nil else { throw ProviderError(message: "no microphone found. Connect one, or click Daedalus to type") }
+        let unavailable = ProviderError(message: "the microphone isn't available. Click Daedalus to type")
+        var problem: Error?
+        let raised = CatchException {
+            opening?()
+            let new = AVAudioEngine(); engine = new
+            let input = new.inputNode, fmt = input.outputFormat(forBus: 0), target = self.target
+            guard fmt.sampleRate > 0, fmt.channelCount > 0, let converter = AVAudioConverter(from: fmt, to: target) else { problem = unavailable; return }
+            input.installTap(onBus: 0, bufferSize: 1600, format: fmt) { [weak self] buf, when in self?.ingest(buf, when, converter) }
+            new.prepare()
+            do { try new.start() } catch { problem = error }
+        }
+        if let raised { throw ProviderError(message: "the microphone couldn't be opened (\(raised.reason ?? raised.name.rawValue))") }
+        if let problem { throw problem }
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            // AirPods connected, the Mac woke up...: macOS stops the engine, and a listener that only waits would stay deaf
+            self?.reopen(after: 0.5) { $0.engine?.isRunning != true }
+        }
     }
+
+    private func close() {
+        if let changes { NotificationCenter.default.removeObserver(changes) }; changes = nil
+        if let engine { _ = CatchException { engine.inputNode.removeTap(onBus: 0); engine.stop() } }
+        engine = nil
+    }
+
+    private var changes: NSObjectProtocol?
+    private var wakes: [NSObjectProtocol] = []
+    deinit {
+        if let changes { NotificationCenter.default.removeObserver(changes) }
+        for w in wakes { NSWorkspace.shared.notificationCenter.removeObserver(w) }
+    }
+    /// Called each time just before the microphone is opened, where a raised exception is caught (tests).
+    public var opening: (() -> Void)?
+
+    private var again: DispatchWorkItem?
+    private var failures = 0
+    private func reopen(after s: Double, if needed: @escaping (Listener) -> Bool = { _ in true }) {
+        again?.cancel()
+        let w = DispatchWorkItem { [weak self] in if let self, needed(self) { self.reopen() } }
+        again = w; DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
+    }
+
+    /// Opens the microphone again after the sound hardware changed, and goes on trying until that works.
+    public func reopen() {
+        guard running, !paused else { return }
+        again?.cancel(); close(); queue.async { self.reset() }
+        do { try open(); failures = 0; onRestart?(nil) } catch { close(); failed(error) }
+    }
+    private func failed(_ error: Error) {
+        failures += 1
+        if failures == 1 { onRestart?(error.localizedDescription) }   // the log gets the first one, not every try
+        reopen(after: min(5, 0.5 * pow(2, Double(failures - 1))))
+    }
+    /// Closed while the Mac sleeps: nothing is heard, and nothing opens it, until `resume`.
+    public private(set) var paused = false
+    public func pause() {
+        guard !paused else { return }
+        paused = true; again?.cancel(); failures = 0
+        close(); queue.async { self.reset() }
+    }
+    public func resume() { guard paused else { return }; paused = false; reopen() }
+    private func reopenIfDeaf() {
+        guard running, engine != nil, Date().timeIntervalSince(heardLock.withLock { heardAt }) > 1 else { return }
+        reopen()
+    }
+    /// When the microphone last delivered anything, silence included.
+    private var heardAt = Date.distantPast
+    private let heardLock = NSLock()
+    /// The microphone was opened again (nil), or couldn't be and is being tried again (why).
     public var onRestart: (@Sendable (String?) -> Void)?
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        again?.cancel(); failures = 0
+        close()
         running = false
         queue.async { self.reset() }
     }
@@ -420,8 +485,9 @@ public final class Listener: @unchecked Sendable {
         return Array(UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
     }
 
-    private func ingest(_ buf: AVAudioPCMBuffer, _ when: AVAudioTime) {
-        guard let converter, let samples = Self.convert(buf, with: converter, to: target) else { return }
+    private func ingest(_ buf: AVAudioPCMBuffer, _ when: AVAudioTime, _ converter: AVAudioConverter) {
+        heardLock.withLock { heardAt = Date() }
+        guard let samples = Self.convert(buf, with: converter, to: target) else { return }
         let t = AVAudioTime.seconds(forHostTime: when.hostTime)
         queue.async { self.process(self.echoOn ? self.echo.clean(samples, at: t) : samples) }
     }

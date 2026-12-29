@@ -162,6 +162,9 @@ tests, including similar phrases that must *not* match, and return what really h
   like. Only hints: never act on a guess locally ("Go down" sounds nearly like "Go Zen").
 - The wake word runs while the name is being said, with a second pass to reject ordinary words. Recheck false wake-ups after changes.
 
+- The microphone gets a new `AVAudioEngine` each time it's opened, inside `CatchException`: reopening the old one after a sleep raised an Objective-C
+  exception and ended the app, while macOS's recording indicator stayed on. It's retried until it works. After changes run `altitude-tests mic`.
+
 **System calls**
 - Bluetooth and AppleScript calls can block on a permission prompt: they need a timeout and a clear message.
 

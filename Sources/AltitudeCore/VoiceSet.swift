@@ -1,4 +1,5 @@
 import AVFoundation
+import CCatch
 import Foundation
 
 /// A small set of recordings of the user reading known sentences, the same ones in a quiet room and over noise, to measure what is misheard
@@ -88,7 +89,8 @@ public struct VoiceSet: Sendable {
 
 /// The microphone as it is, for `VoiceSet`. Keeps the last half second, so a take has the start of the first word.
 public final class TakeRecorder: @unchecked Sendable {
-    private let engine = AVAudioEngine(), lock = NSLock()
+    private var engine = AVAudioEngine()
+    private let lock = NSLock()
     private var samples: [Float] = [], taking = false, rate = 48000.0, received = 0, peak: Float = 0
     private var changes: NSObjectProtocol?
     public var onLevel: (@Sendable (Float) -> Void)?
@@ -97,19 +99,23 @@ public final class TakeRecorder: @unchecked Sendable {
 
     public func start() throws {
         guard AVCaptureDevice.default(for: .audio) != nil else { throw ProviderError(message: "No microphone found.") }
+        engine = AVAudioEngine()   // new each time, like `Listener.open`
         let input = engine.inputNode, format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw ProviderError(message: "The microphone isn't available.") }
         lock.withLock { rate = format.sampleRate; if !taking { samples = [] } }
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] b, _ in
-            guard let ch = b.floatChannelData?[0] else { return }
-            self?.add(Array(UnsafeBufferPointer(start: ch, count: Int(b.frameLength))))
+        let raised = CatchException {
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] b, _ in
+                guard let ch = b.floatChannelData?[0] else { return }
+                self?.add(Array(UnsafeBufferPointer(start: ch, count: Int(b.frameLength))))
+            }
         }
+        guard raised == nil else { throw ProviderError(message: "The microphone isn't available.") }
         engine.prepare()
         do { try engine.start() } catch { input.removeTap(onBus: 0); throw error }
         if changes == nil {   // AirPods put in, another microphone chosen
             changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
                 guard let self else { return }
-                self.engine.inputNode.removeTap(onBus: 0); self.engine.stop()
+                self.stop()   // also lets go of this observer: it's tied to the old engine
                 _ = self.lock.withLock { self.taking = false; self.samples = [] }
                 try? self.start()
             }

@@ -84,7 +84,7 @@ final class AppModel: ObservableObject {
     }
     private var ready = false
     /// The app has finished launching.
-    func launched(_ args: [String]) { ready = args.count <= 1 || args.contains("--asleep"); if ready { sleepUntilCalled(); updateControl() } }
+    func launched(_ args: [String]) { watchSleep(); ready = args.count <= 1 || args.contains("--asleep"); if ready { sleepUntilCalled(); updateControl() } }
 
     /// Coding agents on this Mac may work through Daedalus while this is on.
     private func updateControl() {
@@ -372,7 +372,8 @@ final class AppModel: ObservableObject {
             l.onRequest = { rest in Task { @MainActor in self.heardFinal(rest) } }
             l.onWake = { rest in Task { @MainActor in self.wake(rest) } }
             l.setMuted(muted)
-            try l.start()
+            if micOff { l.pause() } else { l.resume() }
+            try l.start(keepTrying: true)   // right after waking the Mac the microphone may not be there yet
             listener = l; asleep = true
             watchMacSound()
             log("asleep: waiting for \"\(WakeWord.name)\"")
@@ -387,6 +388,47 @@ final class AppModel: ObservableObject {
         OverlayController.shared.show(listen: false)
         if !voiceMode { startListening() }
         if !rest.isEmpty { hear(rest, final: true); send(rest) }
+    }
+
+    // MARK: The Mac's own sleep
+
+    /// The Mac sleeps, or is about to: the microphone and the capture of the Mac's sound are off. macOS runs apps for moments all night.
+    private var micOff = false
+    private var macSleeps = false
+    private var sleepWatchers: [NSObjectProtocol] = []
+
+    /// However it's put to sleep: by voice, the lid, the Apple menu or by itself.
+    private func watchSleep() {
+        guard sleepWatchers.isEmpty else { return }
+        func on(_ n: Notification.Name, _ f: @escaping @MainActor () -> Void) {
+            sleepWatchers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { _ in MainActor.assumeIsolated(f) })
+        }
+        on(NSWorkspace.willSleepNotification) { [weak self] in self?.macSleeps = true; self?.micAway() }
+        // Awake with the screen dark is macOS's own upkeep, not the user: then the screen decides.
+        on(NSWorkspace.didWakeNotification) { [weak self] in self?.macSleeps = false; if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { self?.micBack() } }
+        on(NSWorkspace.screensDidWakeNotification) { [weak self] in self?.macSleeps = false; self?.micBack() }
+        SystemControls.shared.beforeSleep = { [weak self] in await self?.prepareForSleep() }
+    }
+
+    private func micAway() {
+        guard !micOff else { return }
+        micOff = true; listener?.pause(); dropMacSound()
+        log("sleep: microphone off")
+    }
+
+    private func micBack() {
+        guard micOff else { return }
+        micOff = false; log("sleep: over, microphone on")
+        listener?.resume()
+    }
+
+    /// "Sleep": the microphone goes first, then the session, so it's the name that is waited for after waking.
+    private func prepareForSleep() {
+        micAway(); dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in   // this clock stands still while the Mac sleeps
+            guard let self, self.micOff, !self.macSleeps else { return }
+            self.log("sleep: the Mac stayed awake"); self.micBack()
+        }
     }
 
     /// "You are dismissed": stop everything, close, and wait to be called.
@@ -436,6 +478,7 @@ final class AppModel: ObservableObject {
     /// `recording`: feed this audio file through the same path as the microphone (Macs without a mic, tests, demos).
     func startListening(recording: URL? = nil) {
         guard !recordingVoiceSet else { return }
+        if recording == nil { micBack() }
         unloadVoice?.cancel()
         CLIModel.warm(settings.active)
         log("voice: starting (mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue))")
@@ -513,7 +556,7 @@ final class AppModel: ObservableObject {
     }
 
     private func checkMacSound() {
-        let wanted = (voiceMode || asleep) && settings.removeMacSound
+        let wanted = (voiceMode || asleep) && settings.removeMacSound && !micOff
         if wanted, SystemAudio.somethingPlaying { lastPlaying = Date() }
         let on = wanted && Date().timeIntervalSince(lastPlaying) < 10
         if on, macSound == nil, Date() >= macSoundRetry {

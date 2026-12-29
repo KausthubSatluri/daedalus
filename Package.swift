@@ -11,9 +11,10 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CWhisper", path: "Sources/CWhisper"),
         .systemLibrary(name: "CSherpa", path: "Sources/CSherpa"),
+        .target(name: "CCatch", path: "Sources/CCatch"),
         .target(
             name: "AltitudeCore",
-            dependencies: ["CWhisper", "CSherpa"],
+            dependencies: ["CWhisper", "CSherpa", "CCatch"],
             linkerSettings: [
                 .unsafeFlags([
                     "-L\(root)/vendor/whisper/lib", "-L\(root)/vendor/sherpa/lib",

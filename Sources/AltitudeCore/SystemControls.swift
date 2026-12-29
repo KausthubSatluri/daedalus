@@ -272,6 +272,9 @@ public final class SystemControls: @unchecked Sendable {
 
     // MARK: Timers and sleep
 
+    /// Finished before the Mac is put to sleep: the app turns the microphone off.
+    public var beforeSleep: (@Sendable () async -> Void)?
+
     private var timers: [(end: Date, label: String?, work: DispatchWorkItem)] = []
     private var assertion = IOPMAssertionID(0)
 
@@ -457,6 +460,9 @@ public final class SystemControls: @unchecked Sendable {
             guard let f = Self.symbol(Self.hidden("login"), "SACLockScreenImmediate", (@convention(c) () -> Int32).self) else { return nil }
             return f() == 0 ? "Locked." : nil
         case .displayOff: Self.run("/usr/bin/pmset", ["displaysleepnow"]); return "Screen off."
+        case .sleep:
+            await beforeSleep?()
+            Self.run("/usr/bin/pmset", ["sleepnow"]); return "Going to sleep."
         case .awake(let s): return stayAwake(s)
         case .allowSleep: letSleep(); return "Your Mac can sleep again."
         case .folder(let n):
